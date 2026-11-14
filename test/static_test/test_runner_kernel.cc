@@ -3,38 +3,239 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
 #include <vector>
+
 #include "gtest/gtest.h"
 #include "c_api_utils.hpp"
 #include "runner.hpp"
 
 using namespace ort_extensions;
 
-static OrtxStatus CopyFloats(const ortc::Tensor<float>& in, ortc::Tensor<float>& out) {
+namespace {
+
+OrtxStatus CopyFloats(const ortc::Tensor<float>& in, ortc::Tensor<float>& out) {
   auto* data = out.Allocate(in.Shape());
   std::copy(in.Data(), in.Data() + in.NumberOfElement(), data);
   return {};
 }
 
-TEST(KernelRunnerTest, InvokeRejectsMismatchedInputTensorType) {
-  auto kernel = CreateKernelInstance(&CopyFloats);
-  auto outputs = kernel->AllocateOutput(&CppAllocator::Instance());
+OrtxStatus EmitBytes(const ortc::Tensor<uint8_t>& in, ortc::Tensor<uint8_t>& out) {
+  auto* data = out.Allocate(in.Shape());
+  std::copy(in.Data(), in.Data() + in.NumberOfElement(), data);
+  return {};
+}
 
-  std::vector<float> floats{1.f, 2.f};
+OrtxStatus BytesToFloats(const ortc::Tensor<uint8_t>& in, ortc::Tensor<float>& out) {
+  auto* data = out.Allocate(in.Shape());
+  for (int64_t i = 0; i < in.NumberOfElement(); ++i) {
+    data[i] = static_cast<float>(in.Data()[i]);
+  }
+  return {};
+}
+
+OrtxStatus EchoStrings(const ortc::Tensor<std::string>& in, ortc::Tensor<std::string>& out) {
+  out.SetStringOutput(in.Data(), in.Shape());
+  return {};
+}
+
+struct ScaleFloatsKernel {
+  float scale{2.0f};
+
+  template <typename DictT>
+  OrtxStatus Init(const DictT& attrs) {
+    for (const auto& [k, v] : attrs) {
+      if (k == "scale") {
+        scale = static_cast<float>(std::get<double>(v));
+      }
+    }
+    return {};
+  }
+
+  OrtxStatus Compute(const ortc::Tensor<float>& in, ortc::Tensor<float>& out) const {
+    auto* data = out.Allocate(in.Shape());
+    for (int64_t i = 0; i < in.NumberOfElement(); ++i) {
+      data[i] = in.Data()[i] * scale;
+    }
+    return {};
+  }
+};
+
+class SpoofedFloatTensor : public ortc::TensorBase {
+ public:
+  ONNXTensorElementDataType Type() const override { return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT; }
+  const std::vector<int64_t>& Shape() const override { return shape_; }
+  int64_t NumberOfElement() const override { return 2; }
+  const void* DataRaw() const override { return bytes_; }
+  size_t SizeInBytes() const override { return sizeof(bytes_); }
+  std::byte* AllocateRaw(const std::vector<int64_t>&) override { return nullptr; }
+
+ private:
+  std::vector<int64_t> shape_{2};
+  uint8_t bytes_[2]{1, 2};
+};
+
+struct OwnedTensorArgs {
+  TensorArgs args;
+  explicit OwnedTensorArgs(TensorArgs&& raw) : args(std::move(raw)) {}
+  ~OwnedTensorArgs() {
+    for (auto* t : args) {
+      delete t;
+    }
+  }
+};
+
+}  // namespace
+
+TEST(KernelRunnerTest, ValidatesCountsTypesAndSpecializationsOnFunctionAndStructKernels) {
+  auto fn_kernel = CreateKernelInstance(&CopyFloats);
+  EXPECT_EQ(fn_kernel->GetOutputCount(), 1);
+
+  auto struct_kernel = CreateKernelInstance(&ScaleFloatsKernel::Compute);
+  EXPECT_EQ(struct_kernel->GetOutputCount(), 1);
+
+  std::vector<float> floats{1.5f, 2.5f};
+  std::vector<float> extra_floats{9.0f, 9.0f};
   std::vector<int64_t> ints{1, 2};
   ortc::Tensor<float> float_input({2}, floats.data());
+  ortc::Tensor<float> second_float_input({2}, extra_floats.data());
   ortc::Tensor<int64_t> int_input({2}, ints.data());
+  ortc::Tensor<int64_t> int_output(&CppAllocator::Instance());
+  SpoofedFloatTensor spoofed_float;
 
-  TensorArgs bad_inputs{&int_input};
-  EXPECT_FALSE(kernel->Invoke(bad_inputs, outputs).IsOk());
+  // Uninitialized KernelStruct rejects invocation before dereferencing instance_.
+  {
+    OwnedTensorArgs out(struct_kernel->AllocateOutput(&CppAllocator::Instance()));
+    TensorArgs in{&float_input};
+    EXPECT_EQ(struct_kernel->Invoke(in, out.args).Code(), kOrtxErrorInternal);
+  }
+  ASSERT_TRUE(struct_kernel->Init(R"({"scale": 3.0})").IsOk());
 
-  TensorArgs no_inputs;
-  EXPECT_FALSE(kernel->Invoke(no_inputs, outputs).IsOk());
+  for (KernelDef* kernel : {fn_kernel.get(), struct_kernel.get()}) {
+    OwnedTensorArgs outputs(kernel->AllocateOutput(&CppAllocator::Instance()));
+    OwnedTensorArgs extra_out(kernel->AllocateOutput(&CppAllocator::Instance()));
 
-  TensorArgs good_inputs{&float_input};
-  EXPECT_TRUE(kernel->Invoke(good_inputs, outputs).IsOk());
+    // Mismatched input element type.
+    TensorArgs bad_type_in{&int_input};
+    EXPECT_EQ(kernel->Invoke(bad_type_in, outputs.args).Code(), kOrtxErrorInvalidArgument);
 
-  for (auto* t : outputs) {
-    delete t;
+    // Custom TensorBase spoofing ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT without Tensor<float> layout.
+    TensorArgs spoofed_in{&spoofed_float};
+    EXPECT_EQ(kernel->Invoke(spoofed_in, outputs.args).Code(), kOrtxErrorInvalidArgument);
+
+    // Missing input, extra input (with output), and extra input paired with missing output (same total count == 2).
+    TensorArgs no_inputs;
+    EXPECT_EQ(kernel->Invoke(no_inputs, outputs.args).Code(), kOrtxErrorInvalidArgument);
+
+    TensorArgs surplus_inputs{&float_input, &second_float_input};
+    EXPECT_EQ(kernel->Invoke(surplus_inputs, outputs.args).Code(), kOrtxErrorInvalidArgument);
+    EXPECT_EQ(extra_floats[0], 9.0f);
+
+    TensorArgs empty_outputs;
+    EXPECT_EQ(kernel->Invoke(surplus_inputs, empty_outputs).Code(), kOrtxErrorInvalidArgument);
+
+    // Missing output, surplus outputs, wrong output type, and null pointers.
+    TensorArgs good_inputs{&float_input};
+    EXPECT_EQ(kernel->Invoke(good_inputs, empty_outputs).Code(), kOrtxErrorInvalidArgument);
+
+    TensorArgs two_outputs{outputs.args[0], extra_out.args[0]};
+    EXPECT_EQ(kernel->Invoke(good_inputs, two_outputs).Code(), kOrtxErrorInvalidArgument);
+
+    TensorArgs wrong_out_type{&int_output};
+    EXPECT_EQ(kernel->Invoke(good_inputs, wrong_out_type).Code(), kOrtxErrorInvalidArgument);
+
+    TensorArgs null_in{nullptr};
+    EXPECT_EQ(kernel->Invoke(null_in, outputs.args).Code(), kOrtxErrorInvalidArgument);
+
+    TensorArgs null_out{nullptr};
+    EXPECT_EQ(kernel->Invoke(good_inputs, null_out).Code(), kOrtxErrorInvalidArgument);
+
+    // Valid invocation succeeds and populates output.
+    ASSERT_TRUE(kernel->Invoke(good_inputs, outputs.args).IsOk());
+    const auto* out_tensor = static_cast<const ortc::Tensor<float>*>(outputs.args[0]);
+    EXPECT_EQ(out_tensor->Shape(), (std::vector<int64_t>{2}));
+  }
+}
+
+TEST(KernelRunnerTest, DistinguishesStringFromStringViewSpecializationsWithoutRtti) {
+  auto str_kernel = CreateKernelInstance(&EchoStrings);
+  std::vector<std::string> owned{"alpha", "beta"};
+  std::vector<std::string_view> views{"alpha", "beta"};
+  ortc::Tensor<std::string> str_in(owned);
+  ortc::Tensor<std::string_view> sv_in(views);
+  ASSERT_EQ(str_in.Type(), sv_in.Type());
+
+  ortc::Tensor<std::string> str_out;
+  ortc::Tensor<std::string_view> sv_out(views);
+
+  // Rejects string_view input or output despite identical ONNX_TENSOR_ELEMENT_DATA_TYPE_STRING.
+  TensorArgs bad_in{&sv_in};
+  TensorArgs good_out{&str_out};
+  EXPECT_EQ(str_kernel->Invoke(bad_in, good_out).Code(), kOrtxErrorInvalidArgument);
+
+  TensorArgs good_in{&str_in};
+  TensorArgs bad_out{&sv_out};
+  EXPECT_EQ(str_kernel->Invoke(good_in, bad_out).Code(), kOrtxErrorInvalidArgument);
+
+  ASSERT_TRUE(str_kernel->Invoke(good_in, good_out).IsOk());
+  EXPECT_EQ(str_out.Data(), owned);
+}
+
+TEST(KernelRunnerTest, ExecutionPlanRejectsInterOpTypeMismatchAndRunsValidPipeline) {
+  Operation::KernelRegistry registry = {
+      {"EmitBytes", []() { return CreateKernelInstance(&EmitBytes); }},
+      {"BytesToFloats", []() { return CreateKernelInstance(&BytesToFloats); }},
+      {"ScaleFloats", []() { return CreateKernelInstance(&ScaleFloatsKernel::Compute); }},
+  };
+
+  std::vector<uint8_t> raw_bytes{2, 4, 6};
+  ortc::Tensor<uint8_t> byte_input({3}, raw_bytes.data());
+
+  // Empty ExecutionPlan fails cleanly rather than indexing empty operations_.
+  {
+    ExecutionPlan empty_plan;
+    TensorLookupTable table;
+    TensorArgs in{&byte_input};
+    EXPECT_EQ(empty_plan.Execute(&CppAllocator::Instance(), in, table).Code(), kOrtxErrorInvalidArgument);
+  }
+
+  // Mismatched pipeline: uint8_t producer chained directly into float consumer.
+  {
+    const auto bad_json = json::parse(R"([
+      {"operation": {"name": "decode", "type": "EmitBytes"}},
+      {"operation": {"name": "scale", "type": "ScaleFloats", "attrs": {"scale": 2.0}}}
+    ])");
+    ExecutionPlan bad_plan;
+    ASSERT_TRUE(bad_plan.Init(bad_json, registry).IsOk());
+    OrtxRunner runner(bad_plan);
+    std::vector<TensorArgs> in_seq{{&byte_input}};
+    std::vector<TensorArgs> out_seq;
+    EXPECT_EQ(runner.Run(in_seq, out_seq).Code(), kOrtxErrorInvalidArgument);
+    EXPECT_TRUE(out_seq.empty());
+  }
+
+  // Valid pipeline: uint8_t -> float -> float.
+  {
+    const auto good_json = json::parse(R"([
+      {"operation": {"name": "decode", "type": "EmitBytes"}},
+      {"operation": {"name": "cast", "type": "BytesToFloats"}},
+      {"operation": {"name": "scale", "type": "ScaleFloats", "attrs": {"scale": 2.5}}}
+    ])");
+    ExecutionPlan good_plan;
+    ASSERT_TRUE(good_plan.Init(good_json, registry).IsOk());
+    OrtxRunner runner(good_plan);
+    std::vector<TensorArgs> in_seq{{&byte_input}};
+    std::vector<TensorArgs> out_seq;
+    ASSERT_TRUE(runner.Run(in_seq, out_seq).IsOk());
+    ASSERT_EQ(out_seq.size(), 1U);
+    ASSERT_EQ(out_seq[0].size(), 1U);
+    OwnedTensorArgs cleanup(std::move(out_seq[0]));
+    const auto* res = static_cast<const ortc::Tensor<float>*>(cleanup.args[0]);
+    ASSERT_EQ(res->NumberOfElement(), 3);
+    EXPECT_FLOAT_EQ(res->Data()[0], 5.0f);
+    EXPECT_FLOAT_EQ(res->Data()[1], 10.0f);
+    EXPECT_FLOAT_EQ(res->Data()[2], 15.0f);
   }
 }

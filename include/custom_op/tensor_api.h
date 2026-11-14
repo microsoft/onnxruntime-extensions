@@ -174,11 +174,72 @@ constexpr ONNXTensorElementDataType GetOrtDType(){
   }
 }
 
+enum class TensorCppType : uint8_t {
+  kUnknown = 0,
+  kBool,
+  kFloat,
+  kDouble,
+  kFloat16,
+  kBFloat16,
+  kUInt8,
+  kInt8,
+  kUInt16,
+  kInt16,
+  kUInt32,
+  kInt32,
+  kUInt64,
+  kInt64,
+  kString,
+  kStringView,
+};
+
+template <typename T>
+constexpr TensorCppType GetTensorCppType() {
+  using TT = std::remove_cv_t<std::remove_reference_t<T>>;
+  if constexpr (std::is_same_v<TT, bool>)
+    return TensorCppType::kBool;
+  else if constexpr (std::is_same_v<TT, float>)
+    return TensorCppType::kFloat;
+  else if constexpr (std::is_same_v<TT, double>)
+    return TensorCppType::kDouble;
+#if ORT_API_VERSION >= 16
+  else if constexpr (std::is_same_v<TT, MFloat16>)
+    return TensorCppType::kFloat16;
+  else if constexpr (std::is_same_v<TT, BFloat16>)
+    return TensorCppType::kBFloat16;
+#endif  // ORT_API_VERSION >= 16
+  else if constexpr (std::is_same_v<TT, uint8_t>)
+    return TensorCppType::kUInt8;
+  else if constexpr (std::is_same_v<TT, int8_t>)
+    return TensorCppType::kInt8;
+  else if constexpr (std::is_same_v<TT, uint16_t>)
+    return TensorCppType::kUInt16;
+  else if constexpr (std::is_same_v<TT, int16_t>)
+    return TensorCppType::kInt16;
+  else if constexpr (std::is_same_v<TT, uint32_t>)
+    return TensorCppType::kUInt32;
+  else if constexpr (std::is_same_v<TT, int32_t>)
+    return TensorCppType::kInt32;
+  else if constexpr (std::is_same_v<TT, uint64_t>)
+    return TensorCppType::kUInt64;
+  else if constexpr (std::is_same_v<TT, int64_t>)
+    return TensorCppType::kInt64;
+  else if constexpr (std::is_same_v<TT, std::string>)
+    return TensorCppType::kString;
+  else if constexpr (std::is_same_v<TT, std::string_view>)
+    return TensorCppType::kStringView;
+  else {
+    constexpr bool always_false = !std::is_same_v<TT, TT>;
+    static_assert(always_false, "Invalid tensor C++ type");
+  }
+}
+
 class TensorBase : public Arg {
 public:
   virtual ~TensorBase() = default;
 
   virtual ONNXTensorElementDataType Type() const = 0; 
+  virtual TensorCppType CppType() const { return TensorCppType::kUnknown; }
   virtual const std::vector<int64_t>& Shape() const = 0;
   virtual int64_t NumberOfElement() const = 0;
   virtual const void* DataRaw() const = 0;
@@ -220,6 +281,10 @@ class Tensor : public TensorBase {
 
   ONNXTensorElementDataType Type() const override {
     return GetOrtDType<T>();
+  }
+
+  TensorCppType CppType() const override {
+    return GetTensorCppType<TT>();
   }
 
   const std::vector<int64_t>& Shape() const override {
@@ -424,6 +489,10 @@ class Tensor<std::string> : public TensorBase {
     return GetOrtDType<std::string>();
   }
 
+  TensorCppType CppType() const override {
+    return TensorCppType::kString;
+  }
+
   const strings& Data() const {
     return storage_->Data();
   }
@@ -500,6 +569,10 @@ class Tensor<std::string_view> : public TensorBase {
 
   ONNXTensorElementDataType Type() const override {
     return GetOrtDType<std::string_view>();
+  }
+
+  TensorCppType CppType() const override {
+    return TensorCppType::kStringView;
   }
 
   const strings& Data() const {

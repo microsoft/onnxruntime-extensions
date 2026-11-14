@@ -34,21 +34,6 @@ class KernelDef {
   template <typename... Args>
   using tuple_function_args = std::tuple<typename std::remove_reference<Args>::type*...>;
 
-  template <typename T>
-  static const T& CastInputType(TensorArgs& tensors, int n) {
-    using TT = std::remove_reference_t<T>;
-    return *static_cast<TT*>(tensors[n]);
-  }
-
-  template <typename T, typename... FxArgs>
-  static auto CastInputType(TensorArgs& tensors, int n) {
-    if (!std::is_const<T>::value) {
-      return std::make_tuple();
-    }
-
-    return std::tuple_cat(std::make_tuple(CastInputType<T>(tensors, n)), CastInputType<FxArgs...>(tensors, n + 1));
-  }
-
   template <typename A>
   struct TensorElementType {
     static constexpr bool is_tensor = false;
@@ -57,8 +42,32 @@ class KernelDef {
   template <typename X>
   struct TensorElementType<ortc::Tensor<X>> {
     static constexpr bool is_tensor = true;
-    static ONNXTensorElementDataType Get() { return ortc::GetOrtDType<X>(); }
+    static ONNXTensorElementDataType OrtType() { return ortc::GetOrtDType<X>(); }
+    static constexpr ortc::TensorCppType CppType() { return ortc::GetTensorCppType<X>(); }
   };
+
+  template <typename T>
+  static constexpr bool IsInputArg() {
+    return std::is_const_v<std::remove_reference_t<T>>;
+  }
+
+  template <typename... Args>
+  static constexpr size_t ExpectedInputCount() {
+    return (size_t{0} + ... + (IsInputArg<Args>() ? size_t{1} : size_t{0}));
+  }
+
+  template <typename... Args>
+  static constexpr size_t ExpectedOutputCount() {
+    return sizeof...(Args) - ExpectedInputCount<Args...>();
+  }
+
+  template <typename... Args>
+  static constexpr bool AreInputsBeforeOutputs() {
+    bool seen_output = false;
+    bool valid = true;
+    ((IsInputArg<Args>() ? (valid = valid && !seen_output) : (seen_output = true)), ...);
+    return valid;
+  }
 
   template <typename T>
   static bool IsTensorArgCompatible(const TensorArgs& tensors, size_t n) {
@@ -67,36 +76,44 @@ class KernelDef {
       return false;
     }
     if constexpr (TensorElementType<A>::is_tensor) {
-      return tensors[n]->Type() == TensorElementType<A>::Get();
-    } else {
+      return tensors[n]->CppType() == TensorElementType<A>::CppType() &&
+             tensors[n]->Type() == TensorElementType<A>::OrtType();
+    } else if constexpr (std::is_same_v<A, ortc::TensorBase>) {
       return true;
+    } else {
+      constexpr bool always_false = !std::is_same_v<A, A>;
+      static_assert(always_false, "Unsupported kernel argument type.");
+      return false;
     }
   }
 
-  // Checks the tensor count and element types against the kernel signature before the unchecked casts.
+  // Validates separate input/output counts and exact C++ tensor specializations before downcasting.
   template <typename... Args>
-  static OrtxStatus ValidateTensorArgs(const TensorArgs& tensors) {
-    if (tensors.size() < sizeof...(Args)) {
-      return {kOrtxErrorInvalidArgument, "Too few tensors for the kernel arguments."};
+  static OrtxStatus ValidateTensorArgs(const TensorArgs& inputs, const TensorArgs& outputs, TensorArgs& all_args) {
+    static_assert(AreInputsBeforeOutputs<Args...>(), "Kernel input (const) arguments must precede output arguments.");
+    if (inputs.size() != ExpectedInputCount<Args...>() || outputs.size() != ExpectedOutputCount<Args...>()) {
+      return {kOrtxErrorInvalidArgument, "Mismatched input or output tensor count for the kernel arguments."};
     }
+    all_args.clear();
+    all_args.reserve(inputs.size() + outputs.size());
+    all_args.insert(all_args.end(), inputs.begin(), inputs.end());
+    all_args.insert(all_args.end(), outputs.begin(), outputs.end());
+
     size_t n = 0;
-    if (!(IsTensorArgCompatible<Args>(tensors, n++) && ...)) {
+    if (!(IsTensorArgCompatible<Args>(all_args, n++) && ...)) {
       return {kOrtxErrorInvalidArgument, "Tensor element type does not match the kernel argument type."};
     }
     return {};
   }
+
   template <typename T>
   static std::tuple<T> CastOutputImpl(TensorArgs::iterator tensor) {
     return std::make_tuple(static_cast<T>(*tensor));
   }
 
-  template <typename T, typename... Args>
+  template <typename... Args>
   static int64_t CountOutputArgs() {
-    if constexpr (sizeof...(Args) == 0) {
-      return std::is_const<T>::value ? 0 : 1;
-    } else {
-      return (std::is_const<T>::value ? 0 : 1) + CountOutputArgs<Args...>();
-    }
+    return static_cast<int64_t>(ExpectedOutputCount<Args...>());
   }
 
   template <typename T>
@@ -108,7 +125,12 @@ class KernelDef {
   template <typename T>
   static typename std::enable_if<!std::is_const<T>::value, ortc::TensorBase*>::type AllocateTensor(
       ortc::IAllocator* allocator) {
-    return std::make_unique<T>(allocator).release();
+    if constexpr (std::is_constructible_v<T, ortc::IAllocator*>) {
+      return std::make_unique<T>(allocator).release();
+    } else {
+      (void)allocator;
+      return std::make_unique<T>().release();
+    }
   }
 
   template <typename... Args>
@@ -161,10 +183,7 @@ class KernelFunction : public KernelDef {
 
   OrtxStatus Invoke(TensorArgs& inputs, TensorArgs& outputs) const override {
     TensorArgs all_args;
-    all_args.reserve(inputs.size() + outputs.size());
-    all_args.insert(all_args.end(), inputs.begin(), inputs.end());
-    all_args.insert(all_args.end(), outputs.begin(), outputs.end());
-    auto status = ValidateTensorArgs<Args...>(all_args);
+    auto status = ValidateTensorArgs<Args...>(inputs, outputs, all_args);
     if (!status.IsOk()) {
       return status;
     }
@@ -240,11 +259,11 @@ class KernelStruct : public KernelDef {
   }
 
   OrtxStatus Invoke(TensorArgs& inputs, TensorArgs& outputs) const override {
+    if (instance_ == nullptr) {
+      return {kOrtxErrorInternal, "Kernel instance is not initialized."};
+    }
     TensorArgs all_args;
-    all_args.reserve(inputs.size() + outputs.size());
-    all_args.insert(all_args.end(), inputs.begin(), inputs.end());
-    all_args.insert(all_args.end(), outputs.begin(), outputs.end());
-    auto status = ValidateTensorArgs<Args...>(all_args);
+    auto status = ValidateTensorArgs<Args...>(inputs, outputs, all_args);
     if (!status.IsOk()) {
       return status;
     }
@@ -452,6 +471,9 @@ class ExecutionPlan {
   }
 
   OrtxStatus Execute(ortc::IAllocator* allocator, TensorArgs& input, TensorLookupTable& ts_lookup_table) const {
+    if (operations_.empty()) {
+      return {kOrtxErrorInvalidArgument, "Execution plan has no operations."};
+    }
     for (auto& op : operations_) {
       // add tensor references
       auto spec = op->GetInputSpec();
@@ -624,13 +646,23 @@ class OrtxRunner {
 
     size_t batch_size = arg_lists.size();
     size_t num_outputs = arg_lists[0].size();
+    if (outputs.size() < num_outputs) {
+      return {kOrtxErrorInvalidArgument, "[StackTensors]: insufficient output tensor slots."};
+    }
     for (size_t axis = 0; axis < num_outputs; ++axis) {
+      if (arg_lists[0][axis] == nullptr || outputs[axis] == nullptr) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: null tensor in stack arguments."};
+      }
       std::vector<ortc::TensorBase*> ts_ptrs;
       ts_ptrs.reserve(arg_lists.size());
       std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
-      size_t element_size = arg_lists[0][axis]->SizeInBytes() / arg_lists[0][axis]->NumberOfElement();
+      const int64_t first_elems = arg_lists[0][axis]->NumberOfElement();
+      size_t element_size = first_elems > 0 ? arg_lists[0][axis]->SizeInBytes() / static_cast<size_t>(first_elems) : 0;
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
+        if (axis >= ts.size() || ts[axis] == nullptr || ts[axis]->CppType() != outputs[axis]->CppType()) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched tensor count or type across batch."};
+        }
         if (shape != ts[axis]->Shape()) {
           is_same_shape = false;
           auto dtype = ts[axis]->Type();

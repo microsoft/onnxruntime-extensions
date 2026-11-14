@@ -93,7 +93,8 @@ static ortc::Tensor<T>* StackTensor(const std::vector<TensorArgs>& arg_lists, in
   using TT = ortc::Tensor<T>;
   auto output = std::make_unique<TT>(allocator);
 
-  if (arg_lists.empty()) {
+  if (arg_lists.empty() || axis < 0 || static_cast<size_t>(axis) >= arg_lists[0].size() ||
+      arg_lists[0][axis] == nullptr) {
     return nullptr;
   }
 
@@ -103,7 +104,8 @@ static ortc::Tensor<T>* StackTensor(const std::vector<TensorArgs>& arg_lists, in
   ts_ptrs.reserve(arg_lists.size());
   std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
   for (auto& ts : arg_lists) {
-    if (shape != ts[axis]->Shape()) {
+    if (static_cast<size_t>(axis) >= ts.size() || ts[axis] == nullptr ||
+        ts[axis]->CppType() != ortc::GetTensorCppType<T>() || shape != ts[axis]->Shape()) {
       return nullptr;
     }
     ts_ptrs.push_back(static_cast<TT*>(ts[axis]));
@@ -140,6 +142,17 @@ std::tuple<OrtxStatus, ProcessorResult> ImageProcessor::PreProcess(ort_extension
   }
 
   std::vector<TensorArgs> outputs;
+  struct OutputsGuard {
+    std::vector<TensorArgs>& ref;
+    ~OutputsGuard() {
+      for (auto& tensor_arg : ref) {
+        for (auto* t : tensor_arg) {
+          std::unique_ptr<ortc::TensorBase>(t).reset();
+        }
+      }
+    }
+  } outputs_guard{outputs};
+
   OrtxRunner runner(op_plan_);
   auto status = runner.Run(inputs, outputs);
   if (!status.IsOk()) {
@@ -166,6 +179,17 @@ OrtxStatus ImageProcessor::PreProcess(ort_extensions::span<ImageRawData> image_d
   }
 
   std::vector<TensorArgs> outputs;
+  struct OutputsGuard {
+    std::vector<TensorArgs>& ref;
+    ~OutputsGuard() {
+      for (auto& tensor_arg : ref) {
+        for (auto* t : tensor_arg) {
+          std::unique_ptr<ortc::TensorBase>(t).reset();
+        }
+      }
+    }
+  } outputs_guard{outputs};
+
   OrtxRunner runner(op_plan_);
   auto status = runner.Run(inputs, outputs);
   if (!status.IsOk()) {
@@ -177,13 +201,6 @@ OrtxStatus ImageProcessor::PreProcess(ort_extensions::span<ImageRawData> image_d
 
   std::vector<TensorPtr> img_result = op_plan_.AllocateOutputs(runner.GetAllocator());
   ORTX_RETURN_IF_ERROR(OrtxRunner::StackTensors(outputs, img_result, runner.GetAllocator()));
-
-  // Free up intermediate output tensors
-  for (auto& tensor_arg : outputs) {
-    for (auto& t : tensor_arg) {
-      std::unique_ptr<ortc::TensorBase>(t).reset();
-    }
-  }
 
   if (output_aligner_ == "phi4-vision-aligner") {
     status = Phi4VisionProcessor::AlignOutputs(img_result);
