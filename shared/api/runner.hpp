@@ -675,7 +675,6 @@ class OrtxRunner {
         }
       }
 
-      size_t element_size = 0;
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
         if (axis >= ts.size() || ts[axis] == nullptr || ts[axis]->CppType() != outputs[axis]->CppType()) {
@@ -686,10 +685,6 @@ class OrtxRunner {
           if (dim < 0) {
             return {kOrtxErrorInvalidArgument, "[StackTensors]: negative tensor dimension."};
           }
-        }
-        const int64_t cur_elems = ts[axis]->NumberOfElement();
-        if (element_size == 0 && cur_elems > 0) {
-          element_size = ts[axis]->SizeInBytes() / static_cast<size_t>(cur_elems);
         }
         if (cur_shape != max_shape) {
           is_same_shape = false;
@@ -715,6 +710,8 @@ class OrtxRunner {
       std::vector<int64_t> output_shape = max_shape;
       output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
       std::byte* tensor_buf = outputs[axis]->AllocateRaw(output_shape);
+      const int64_t out_elems = outputs[axis]->NumberOfElement();
+      const size_t element_size = out_elems > 0 ? outputs[axis]->SizeInBytes() / static_cast<size_t>(out_elems) : 0;
       auto ts_size = outputs[axis]->SizeInBytes() / batch_size;
       for (size_t i = 0; i < batch_size; ++i) {
         auto ts = ts_ptrs[i];

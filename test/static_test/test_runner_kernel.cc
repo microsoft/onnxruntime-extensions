@@ -260,7 +260,36 @@ TEST(KernelRunnerTest, StackTensorsHandlesLeadingEmptyTensorMixedAxesAndRejectsM
     EXPECT_FLOAT_EQ(stacked->Data()[3], 7.0f);
   }
 
-  // 2. Mixed aspect-ratio shapes {1, 3} and {2, 1} pad to per-dimension max {2, 2, 3} without overflow.
+  // 2. Empty inputs {0, 3} and {2, 0} whose per-axis max {2, 3} is non-empty zero-pad all destination bytes
+  // even when backed by a non-zero-initializing allocator.
+  {
+    struct DirtyAllocator : ortc::IAllocator {
+      void* Alloc(size_t size) override {
+        void* p = std::malloc(size > 0 ? size : 1);
+        if (p != nullptr && size > 0) {
+          std::memset(p, 0xAB, size);
+        }
+        return p;
+      }
+      void Free(void* p) override { std::free(p); }
+    } dirty_alloc;
+
+    ortc::Tensor<float> empty_rows({0, 3}, nullptr);
+    ortc::Tensor<float> empty_cols({2, 0}, nullptr);
+
+    std::vector<TensorArgs> batch{{&empty_rows}, {&empty_cols}};
+    std::vector<TensorPtr> outputs;
+    outputs.push_back(std::make_unique<ortc::Tensor<float>>(&dirty_alloc));
+
+    ASSERT_TRUE(OrtxRunner::StackTensors(batch, outputs, &dirty_alloc).IsOk());
+    const auto* stacked = static_cast<const ortc::Tensor<float>*>(outputs[0].get());
+    ASSERT_EQ(stacked->Shape(), (std::vector<int64_t>{2, 2, 3}));
+    for (int64_t i = 0; i < stacked->NumberOfElement(); ++i) {
+      EXPECT_FLOAT_EQ(stacked->Data()[i], 0.0f) << "index=" << i;
+    }
+  }
+
+  // 3. Mixed aspect-ratio shapes {1, 3} and {2, 1} pad to per-dimension max {2, 2, 3} without overflow.
   {
     std::vector<float> wide{1.0f, 2.0f, 3.0f};
     std::vector<float> tall{4.0f, 5.0f};
