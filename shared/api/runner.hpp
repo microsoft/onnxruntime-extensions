@@ -605,41 +605,54 @@ class OrtxRunner {
     assert(dest_shape_end - dest_shape_begin == src_shape_end - src_shape_begin);
 
     if ((dest_shape_begin + 1) == dest_shape_end) {
-      std::memcpy(dest, src, element_size * (*src_shape_begin));
+      const size_t copy_bytes = element_size * static_cast<size_t>(*src_shape_begin);
+      if (copy_bytes > 0 && src != nullptr) {
+        std::memcpy(dest, src, copy_bytes);
+      }
       if (*dest_shape_begin > *src_shape_begin) {
-        std::memset(dest + *src_shape_begin * element_size, 0, (*dest_shape_begin - *src_shape_begin) * element_size);
+        const size_t pad_bytes = static_cast<size_t>(*dest_shape_begin - *src_shape_begin) * element_size;
+        if (pad_bytes > 0) {
+          std::memset(dest + copy_bytes, 0, pad_bytes);
+        }
       }
       return;
     }
 
-    int64_t dest_chunk_size = 1;
-    int64_t src_chunk_size = 1;
+    size_t dest_chunk_size = 1;
+    size_t src_chunk_size = 1;
     for (auto iter = dest_shape_begin + 1; iter != dest_shape_end; ++iter) {
-      dest_chunk_size *= *iter;
+      dest_chunk_size *= static_cast<size_t>(*iter);
     }
 
     for (auto iter = src_shape_begin + 1; iter != src_shape_end; ++iter) {
-      src_chunk_size *= *iter;
+      src_chunk_size *= static_cast<size_t>(*iter);
     }
 
     for (int64_t i = 0; i < *dest_shape_begin; ++i) {
+      const size_t dest_offset = static_cast<size_t>(i) * dest_chunk_size * element_size;
       if (i < *src_shape_begin) {
+        const size_t src_offset = static_cast<size_t>(i) * src_chunk_size * element_size;
         if (dest_chunk_size == src_chunk_size) {
-          std::memcpy(dest + i * dest_chunk_size * element_size, src + i * src_chunk_size * element_size,
-                      dest_chunk_size * element_size);
+          const size_t chunk_bytes = dest_chunk_size * element_size;
+          if (chunk_bytes > 0 && src != nullptr) {
+            std::memcpy(dest + dest_offset, src + src_offset, chunk_bytes);
+          }
         } else {
           CopyOrPadTensor(dest_shape_begin + 1, dest_shape_end, src_shape_begin + 1, src_shape_end,
-                          dest + i * dest_chunk_size * element_size, src + i * src_chunk_size * element_size,
-                          element_size);
+                          dest + dest_offset, src != nullptr ? src + src_offset : nullptr, element_size);
         }
       } else {
-        std::memset(dest + i * dest_chunk_size * element_size, 0, dest_chunk_size * element_size);
+        const size_t pad_bytes = dest_chunk_size * element_size;
+        if (pad_bytes > 0) {
+          std::memset(dest + dest_offset, 0, pad_bytes);
+        }
       }
     }
   }
 
   static OrtxStatus StackTensors(const std::vector<TensorArgs>& arg_lists, std::vector<TensorPtr>& outputs,
                                  ortc::IAllocator* allocator) {
+    (void)allocator;
     if (arg_lists.empty()) {
       return {};
     }
@@ -655,40 +668,64 @@ class OrtxRunner {
       }
       std::vector<ortc::TensorBase*> ts_ptrs;
       ts_ptrs.reserve(arg_lists.size());
-      std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
-      const int64_t first_elems = arg_lists[0][axis]->NumberOfElement();
-      size_t element_size = first_elems > 0 ? arg_lists[0][axis]->SizeInBytes() / static_cast<size_t>(first_elems) : 0;
+      std::vector<int64_t> max_shape = arg_lists[0][axis]->Shape();
+      for (int64_t dim : max_shape) {
+        if (dim < 0) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: negative tensor dimension."};
+        }
+      }
+
+      size_t element_size = 0;
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
         if (axis >= ts.size() || ts[axis] == nullptr || ts[axis]->CppType() != outputs[axis]->CppType()) {
           return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched tensor count or type across batch."};
         }
-        if (shape != ts[axis]->Shape()) {
+        const auto& cur_shape = ts[axis]->Shape();
+        for (int64_t dim : cur_shape) {
+          if (dim < 0) {
+            return {kOrtxErrorInvalidArgument, "[StackTensors]: negative tensor dimension."};
+          }
+        }
+        const int64_t cur_elems = ts[axis]->NumberOfElement();
+        if (element_size == 0 && cur_elems > 0) {
+          element_size = ts[axis]->SizeInBytes() / static_cast<size_t>(cur_elems);
+        }
+        if (cur_shape != max_shape) {
           is_same_shape = false;
           auto dtype = ts[axis]->Type();
-          if (dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 &&
-            dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL) {
-            return {kOrtxErrorInvalidArgument, "[StackTensors]: shapes of tensors to stack are not the same."};
+          if (cur_shape.size() != max_shape.size() ||
+              (dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 &&
+               dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+               dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL)) {
+            return {kOrtxErrorInvalidArgument, "[StackTensors]: shapes of tensors to stack are not compatible."};
           }
-          if (IsGreaterShape(ts[axis]->Shape(), shape)) {
-            shape = ts[axis]->Shape();
+          for (size_t d = 0; d < max_shape.size(); ++d) {
+            max_shape[d] = (std::max)(max_shape[d], cur_shape[d]);
           }
         }
         ts_ptrs.push_back(ts[axis]);
       }
 
-      std::vector<int64_t> output_shape = shape;
-      output_shape.insert(output_shape.begin(), batch_size);
+      // Also detect items earlier than a later expansion whose shape differs from the final max_shape.
+      if (!is_same_shape && max_shape.empty()) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: scalar shapes cannot differ."};
+      }
+
+      std::vector<int64_t> output_shape = max_shape;
+      output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
       std::byte* tensor_buf = outputs[axis]->AllocateRaw(output_shape);
       auto ts_size = outputs[axis]->SizeInBytes() / batch_size;
       for (size_t i = 0; i < batch_size; ++i) {
         auto ts = ts_ptrs[i];
         const std::byte* ts_buff = reinterpret_cast<const std::byte*>(ts->DataRaw());
-        if (is_same_shape /* || ts->Shape() == std::vector<int64_t>(output_shape.begin() + 1, output_shape.end()) */) {
-          std::memcpy(tensor_buf + i * ts_size, ts_buff, ts_size);
+        if (is_same_shape || ts->Shape() == max_shape) {
+          if (ts_size > 0 && ts_buff != nullptr) {
+            std::memcpy(tensor_buf + i * ts_size, ts_buff, ts_size);
+          }
         } else {
           CopyOrPadTensor(output_shape.begin() + 1, output_shape.end(), ts->Shape().begin(), ts->Shape().end(),
-                          tensor_buf + i * ts_size, reinterpret_cast<const std::byte*>(ts->DataRaw()), element_size);
+                          tensor_buf + i * ts_size, ts_buff, element_size);
         }
       }
     }

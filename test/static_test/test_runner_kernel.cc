@@ -239,3 +239,65 @@ TEST(KernelRunnerTest, ExecutionPlanRejectsInterOpTypeMismatchAndRunsValidPipeli
     EXPECT_FLOAT_EQ(res->Data()[2], 15.0f);
   }
 }
+
+TEST(KernelRunnerTest, StackTensorsHandlesLeadingEmptyTensorMixedAxesAndRejectsMismatches) {
+  // 1. Leading empty tensor {0} followed by non-empty tensor {2} copies values and zero-pads item 0.
+  {
+    std::vector<float> second_vals{3.5f, 7.0f};
+    ortc::Tensor<float> empty_first({0}, nullptr);
+    ortc::Tensor<float> nonempty_second({2}, second_vals.data());
+
+    std::vector<TensorArgs> batch{{&empty_first}, {&nonempty_second}};
+    std::vector<TensorPtr> outputs;
+    outputs.push_back(std::make_unique<ortc::Tensor<float>>(&CppAllocator::Instance()));
+
+    ASSERT_TRUE(OrtxRunner::StackTensors(batch, outputs, &CppAllocator::Instance()).IsOk());
+    const auto* stacked = static_cast<const ortc::Tensor<float>*>(outputs[0].get());
+    ASSERT_EQ(stacked->Shape(), (std::vector<int64_t>{2, 2}));
+    EXPECT_FLOAT_EQ(stacked->Data()[0], 0.0f);
+    EXPECT_FLOAT_EQ(stacked->Data()[1], 0.0f);
+    EXPECT_FLOAT_EQ(stacked->Data()[2], 3.5f);
+    EXPECT_FLOAT_EQ(stacked->Data()[3], 7.0f);
+  }
+
+  // 2. Mixed aspect-ratio shapes {1, 3} and {2, 1} pad to per-dimension max {2, 2, 3} without overflow.
+  {
+    std::vector<float> wide{1.0f, 2.0f, 3.0f};
+    std::vector<float> tall{4.0f, 5.0f};
+    ortc::Tensor<float> t_wide({1, 3}, wide.data());
+    ortc::Tensor<float> t_tall({2, 1}, tall.data());
+
+    std::vector<TensorArgs> batch{{&t_wide}, {&t_tall}};
+    std::vector<TensorPtr> outputs;
+    outputs.push_back(std::make_unique<ortc::Tensor<float>>(&CppAllocator::Instance()));
+
+    ASSERT_TRUE(OrtxRunner::StackTensors(batch, outputs, &CppAllocator::Instance()).IsOk());
+    const auto* stacked = static_cast<const ortc::Tensor<float>*>(outputs[0].get());
+    ASSERT_EQ(stacked->Shape(), (std::vector<int64_t>{2, 2, 3}));
+    const std::vector<float> expected{
+        1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 0.0f,
+        4.0f, 0.0f, 0.0f, 5.0f, 0.0f, 0.0f,
+    };
+    EXPECT_EQ(std::vector<float>(stacked->Data(), stacked->Data() + expected.size()), expected);
+  }
+
+  // 3. Rejects rank mismatch and C++ type mismatch across batch items.
+  {
+    std::vector<float> vals{1.0f, 2.0f};
+    std::vector<int64_t> ivals{1, 2};
+    ortc::Tensor<float> rank1({2}, vals.data());
+    ortc::Tensor<float> rank2({1, 2}, vals.data());
+    ortc::Tensor<int64_t> int_tensor({2}, ivals.data());
+
+    std::vector<TensorPtr> outputs;
+    outputs.push_back(std::make_unique<ortc::Tensor<float>>(&CppAllocator::Instance()));
+
+    std::vector<TensorArgs> rank_mismatch{{&rank1}, {&rank2}};
+    EXPECT_EQ(OrtxRunner::StackTensors(rank_mismatch, outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+
+    std::vector<TensorArgs> type_mismatch{{&rank1}, {&int_tensor}};
+    EXPECT_EQ(OrtxRunner::StackTensors(type_mismatch, outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+  }
+}
