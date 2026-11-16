@@ -89,40 +89,58 @@ OrtxStatus ImageProcessor::Init(std::string_view processor_def) {
 ImageProcessor::ImageProcessor() : OrtxObjectImpl(kOrtxKindProcessor) {}
 
 template <typename T>
-static ortc::Tensor<T>* StackTensor(const std::vector<TensorArgs>& arg_lists, int axis, ortc::IAllocator* allocator) {
+static OrtxStatus StackTensor(const std::vector<TensorArgs>& arg_lists,
+                              size_t axis,
+                              ortc::IAllocator* allocator,
+                              std::unique_ptr<ortc::Tensor<T>>& out_tensor) {
   using TT = ortc::Tensor<T>;
-  auto output = std::make_unique<TT>(allocator);
-
-  if (arg_lists.empty() || axis < 0 || static_cast<size_t>(axis) >= arg_lists[0].size() ||
-      arg_lists[0][axis] == nullptr) {
-    return nullptr;
+  out_tensor.reset();
+  if (arg_lists.empty()) {
+    return {};
+  }
+  if (axis >= arg_lists[0].size() || arg_lists[0][axis] == nullptr) {
+    return {kOrtxErrorInvalidArgument, "[ImageProcessor]: missing output tensor for requested slot."};
   }
 
-  size_t batch_size = arg_lists.size();
-
+  const size_t batch_size = arg_lists.size();
   std::vector<TT*> ts_ptrs;
-  ts_ptrs.reserve(arg_lists.size());
-  std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
-  for (auto& ts : arg_lists) {
-    if (static_cast<size_t>(axis) >= ts.size() || ts[axis] == nullptr ||
+  ts_ptrs.reserve(batch_size);
+  const std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
+  for (int64_t dim : shape) {
+    if (dim < 0) {
+      return {kOrtxErrorInvalidArgument, "[ImageProcessor]: negative output tensor dimension."};
+    }
+  }
+  for (const auto& ts : arg_lists) {
+    if (axis >= ts.size() || ts[axis] == nullptr ||
         ts[axis]->CppType() != ortc::GetTensorCppType<T>() || shape != ts[axis]->Shape()) {
-      return nullptr;
+      return {kOrtxErrorInvalidArgument, "[ImageProcessor]: mismatched output tensor type or shape."};
+    }
+    if (ts[axis]->NumberOfElement() > 0 && ts[axis]->DataRaw() == nullptr) {
+      return {kOrtxErrorInvalidArgument, "[ImageProcessor]: non-empty output tensor has null data buffer."};
     }
     ts_ptrs.push_back(static_cast<TT*>(ts[axis]));
   }
 
+  auto output = std::make_unique<TT>(allocator);
   std::vector<int64_t> output_shape = shape;
-  output_shape.insert(output_shape.begin(), batch_size);
+  output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
 
   char* buff = reinterpret_cast<char*>(output->Allocate(output_shape));
+  if (output->NumberOfElement() > 0 && buff == nullptr) {
+    return {kOrtxErrorOutOfMemory, "[ImageProcessor]: failed to allocate stacked output tensor."};
+  }
   for (size_t i = 0; i < batch_size; ++i) {
-    auto ts = ts_ptrs[i];
+    auto* ts = ts_ptrs[i];
     const char* ts_buff = reinterpret_cast<const char*>(ts->DataRaw());
-    auto ts_size = ts->SizeInBytes();
-    std::memcpy(buff + i * ts_size, ts_buff, ts_size);
+    const auto ts_size = ts->SizeInBytes();
+    if (ts_size > 0 && ts_buff != nullptr) {
+      std::memcpy(buff + i * ts_size, ts_buff, ts_size);
+    }
   }
 
-  return output.release();
+  out_tensor = std::move(output);
+  return {};
 }
 
 std::tuple<OrtxStatus, ProcessorResult> ImageProcessor::PreProcess(ort_extensions::span<ImageRawData> image_data,
@@ -130,6 +148,12 @@ std::tuple<OrtxStatus, ProcessorResult> ImageProcessor::PreProcess(ort_extension
                                                                    ortc::Tensor<int64_t>** image_sizes,
                                                                    ortc::Tensor<int64_t>** num_img_takens) const {
   ProcessorResult r;
+  if (pixel_values == nullptr || image_sizes == nullptr || num_img_takens == nullptr) {
+    return {{kOrtxErrorInvalidArgument, "[ImageProcessor]: null output pointer."}, std::move(r)};
+  }
+  *pixel_values = nullptr;
+  *image_sizes = nullptr;
+  *num_img_takens = nullptr;
 
   std::vector<TensorArgs> inputs(image_data.size());
   std::vector<TensorPtr> input_tensor_objects(image_data.size());
@@ -156,13 +180,49 @@ std::tuple<OrtxStatus, ProcessorResult> ImageProcessor::PreProcess(ort_extension
   OrtxRunner runner(op_plan_);
   auto status = runner.Run(inputs, outputs);
   if (!status.IsOk()) {
-    return {status, r};
+    return {status, std::move(r)};
   }
 
   input_tensor_objects.clear();
-  *pixel_values = r.pixel_values = StackTensor<float>(outputs, 0, runner.GetAllocator());
-  *image_sizes = r.image_sizes = StackTensor<int64_t>(outputs, 1, runner.GetAllocator());
-  *num_img_takens = r.num_img_tokens = StackTensor<int64_t>(outputs, 2, runner.GetAllocator());
+  if (outputs.empty()) {
+    return {status, std::move(r)};
+  }
+
+  const size_t num_outputs = outputs[0].size();
+  if (num_outputs == 0 || num_outputs > 3) {
+    return {{kOrtxErrorInvalidArgument, "[ImageProcessor]: unsupported output count for typed PreProcess."},
+            std::move(r)};
+  }
+  for (const auto& item_outputs : outputs) {
+    if (item_outputs.size() != num_outputs) {
+      return {{kOrtxErrorInvalidArgument, "[ImageProcessor]: unequal output count across batch."}, std::move(r)};
+    }
+  }
+
+  std::unique_ptr<ortc::Tensor<float>> pv_owner;
+  std::unique_ptr<ortc::Tensor<int64_t>> sizes_owner;
+  std::unique_ptr<ortc::Tensor<int64_t>> tokens_owner;
+
+  status = StackTensor<float>(outputs, 0, runner.GetAllocator(), pv_owner);
+  if (!status.IsOk()) {
+    return {status, std::move(r)};
+  }
+  if (num_outputs >= 2) {
+    status = StackTensor<int64_t>(outputs, 1, runner.GetAllocator(), sizes_owner);
+    if (!status.IsOk()) {
+      return {status, std::move(r)};
+    }
+  }
+  if (num_outputs >= 3) {
+    status = StackTensor<int64_t>(outputs, 2, runner.GetAllocator(), tokens_owner);
+    if (!status.IsOk()) {
+      return {status, std::move(r)};
+    }
+  }
+
+  *pixel_values = r.pixel_values = pv_owner.release();
+  *image_sizes = r.image_sizes = sizes_owner.release();
+  *num_img_takens = r.num_img_tokens = tokens_owner.release();
 
   return {status, std::move(r)};
 }

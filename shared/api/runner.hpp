@@ -659,8 +659,13 @@ class OrtxRunner {
 
     size_t batch_size = arg_lists.size();
     size_t num_outputs = arg_lists[0].size();
-    if (outputs.size() < num_outputs) {
-      return {kOrtxErrorInvalidArgument, "[StackTensors]: insufficient output tensor slots."};
+    if (outputs.size() != num_outputs) {
+      return {kOrtxErrorInvalidArgument, "[StackTensors]: output tensor slot count does not match batch outputs."};
+    }
+    for (const auto& ts : arg_lists) {
+      if (ts.size() != num_outputs) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: unequal output tensor count across batch."};
+      }
     }
     for (size_t axis = 0; axis < num_outputs; ++axis) {
       if (arg_lists[0][axis] == nullptr || outputs[axis] == nullptr) {
@@ -677,14 +682,17 @@ class OrtxRunner {
 
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
-        if (axis >= ts.size() || ts[axis] == nullptr || ts[axis]->CppType() != outputs[axis]->CppType()) {
-          return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched tensor count or type across batch."};
+        if (ts[axis] == nullptr || ts[axis]->CppType() != outputs[axis]->CppType()) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched tensor type across batch."};
         }
         const auto& cur_shape = ts[axis]->Shape();
         for (int64_t dim : cur_shape) {
           if (dim < 0) {
             return {kOrtxErrorInvalidArgument, "[StackTensors]: negative tensor dimension."};
           }
+        }
+        if (ts[axis]->NumberOfElement() > 0 && ts[axis]->DataRaw() == nullptr) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: non-empty tensor has null data buffer."};
         }
         if (cur_shape != max_shape) {
           is_same_shape = false;
@@ -711,6 +719,9 @@ class OrtxRunner {
       output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
       std::byte* tensor_buf = outputs[axis]->AllocateRaw(output_shape);
       const int64_t out_elems = outputs[axis]->NumberOfElement();
+      if (out_elems > 0 && tensor_buf == nullptr) {
+        return {kOrtxErrorOutOfMemory, "[StackTensors]: failed to allocate stacked output tensor."};
+      }
       const size_t element_size = out_elems > 0 ? outputs[axis]->SizeInBytes() / static_cast<size_t>(out_elems) : 0;
       auto ts_size = outputs[axis]->SizeInBytes() / batch_size;
       for (size_t i = 0; i < batch_size; ++i) {

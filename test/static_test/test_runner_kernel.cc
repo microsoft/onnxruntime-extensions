@@ -328,5 +328,27 @@ TEST(KernelRunnerTest, StackTensorsHandlesLeadingEmptyTensorMixedAxesAndRejectsM
     std::vector<TensorArgs> type_mismatch{{&rank1}, {&int_tensor}};
     EXPECT_EQ(OrtxRunner::StackTensors(type_mismatch, outputs, &CppAllocator::Instance()).Code(),
               kOrtxErrorInvalidArgument);
+
+    // Non-empty tensor with null data buffer is rejected across both equal-shape and padded paths.
+    ortc::Tensor<float> null_nonempty({2}, nullptr);
+    std::vector<TensorArgs> null_same_shape{{&null_nonempty}, {&rank1}};
+    EXPECT_EQ(OrtxRunner::StackTensors(null_same_shape, outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+
+    std::vector<float> vals3{1.0f, 2.0f, 3.0f};
+    ortc::Tensor<float> len3({3}, vals3.data());
+    std::vector<TensorArgs> null_padded{{&null_nonempty}, {&len3}};
+    EXPECT_EQ(OrtxRunner::StackTensors(null_padded, outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+
+    // Surplus or unequal per-item output counts across the batch are rejected rather than silently dropped.
+    std::vector<TensorArgs> surplus_second{{&rank1}, {&rank1, &int_tensor}};
+    EXPECT_EQ(OrtxRunner::StackTensors(surplus_second, outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+
+    std::vector<TensorArgs> empty_first_surplus_second{{}, {&rank1}};
+    std::vector<TensorPtr> empty_output_slots;
+    EXPECT_EQ(OrtxRunner::StackTensors(empty_first_surplus_second, empty_output_slots, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
   }
 }
