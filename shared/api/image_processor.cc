@@ -98,7 +98,7 @@ static OrtxStatus StackTensor(const std::vector<TensorArgs>& arg_lists,
   if (arg_lists.empty()) {
     return {};
   }
-  if (axis >= arg_lists[0].size() || arg_lists[0][axis] == nullptr) {
+  if (axis >= arg_lists[0].size() || arg_lists[0][axis] == nullptr || !arg_lists[0][axis]->IsInitialized()) {
     return {kOrtxErrorInvalidArgument, "[ImageProcessor]: missing output tensor for requested slot."};
   }
 
@@ -112,8 +112,8 @@ static OrtxStatus StackTensor(const std::vector<TensorArgs>& arg_lists,
     return {kOrtxErrorInvalidArgument, "[ImageProcessor]: invalid or overflowing output tensor shape."};
   }
   for (const auto& ts : arg_lists) {
-    if (axis >= ts.size() || ts[axis] == nullptr ||
-        ts[axis]->CppType() != ortc::GetTensorCppType<T>() || shape != ts[axis]->Shape()) {
+    if (axis >= ts.size() || ts[axis] == nullptr || !ts[axis]->IsInitialized() ||
+        !ortc::IsTensorOfType<T>(*ts[axis]) || shape != ts[axis]->Shape()) {
       return {kOrtxErrorInvalidArgument, "[ImageProcessor]: mismatched output tensor type or shape."};
     }
     if (item_elems > 0 && ts[axis]->DataRaw() == nullptr) {
@@ -132,7 +132,10 @@ static OrtxStatus StackTensor(const std::vector<TensorArgs>& arg_lists,
   }
 
   char* buff = reinterpret_cast<char*>(output->Allocate(output_shape));
-  if (out_elems > 0 && buff == nullptr) {
+  if ((out_elems > 0 && buff == nullptr) ||
+      !output->IsInitialized() ||
+      output->Shape() != output_shape ||
+      output->SizeInBytes() < out_bytes) {
     return {kOrtxErrorOutOfMemory, "[ImageProcessor]: failed to allocate stacked output tensor."};
   }
   if (item_bytes > 0) {

@@ -19,7 +19,8 @@ class OrtKernelContextStorage : public ITensorStorage {
   OrtKernelContextStorage(const OrtW::CustomOpApi& custom_op_api,
                           OrtKernelContext& ctx,
                           size_t indice,
-                          bool is_input) : api_(custom_op_api), ctx_(ctx), indice_(indice) {
+                          bool is_input)
+      : api_(custom_op_api), ctx_(ctx), indice_(indice), is_input_(is_input) {
     if (is_input) {
       auto input_count = api_.KernelContext_GetInputCount(&ctx);
       if (indice >= input_count) {
@@ -47,9 +48,18 @@ class OrtKernelContextStorage : public ITensorStorage {
   }
 
   void* Initialize(const std::vector<int64_t>& shape, size_t element_size) override {
+    (void)element_size;
+    if (is_input_) {
+      return nullptr;
+    }
     if (!const_value_) {
       const_value_ = api_.KernelContext_GetOutput(&ctx_, indice_, shape.data(), shape.size());
+      if (!const_value_) {
+        return nullptr;
+      }
       shape_ = shape;
+    } else if (*shape_ != shape) {
+      return nullptr;
     }
     return api_.GetTensorMutableRawData(const_cast<OrtValue*>(const_value_));
   }
@@ -62,6 +72,7 @@ class OrtKernelContextStorage : public ITensorStorage {
   const OrtW::CustomOpApi& api_;
   OrtKernelContext& ctx_;
   size_t indice_;
+  bool is_input_{false};
   const OrtValue* const_value_{};  // for input
   std::optional<std::vector<int64_t>> shape_;
 };

@@ -63,20 +63,6 @@ struct ScaleFloatsKernel {
   }
 };
 
-class SpoofedFloatTensor : public ortc::TensorBase {
- public:
-  ONNXTensorElementDataType Type() const override { return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT; }
-  const std::vector<int64_t>& Shape() const override { return shape_; }
-  int64_t NumberOfElement() const override { return 2; }
-  const void* DataRaw() const override { return bytes_; }
-  size_t SizeInBytes() const override { return sizeof(bytes_); }
-  std::byte* AllocateRaw(const std::vector<int64_t>&) override { return nullptr; }
-
- private:
-  std::vector<int64_t> shape_{2};
-  uint8_t bytes_[2]{1, 2};
-};
-
 struct OwnedTensorArgs {
   TensorArgs args;
   explicit OwnedTensorArgs(TensorArgs&& raw) : args(std::move(raw)) {}
@@ -88,6 +74,9 @@ struct OwnedTensorArgs {
 };
 
 }  // namespace
+
+static_assert(!std::is_default_constructible_v<ortc::TensorBase>,
+              "TensorBase construction must remain restricted to Tensor<T> specializations.");
 
 TEST(KernelRunnerTest, ValidatesCountsTypesAndSpecializationsOnFunctionAndStructKernels) {
   auto fn_kernel = CreateKernelInstance(&CopyFloats);
@@ -103,7 +92,6 @@ TEST(KernelRunnerTest, ValidatesCountsTypesAndSpecializationsOnFunctionAndStruct
   ortc::Tensor<float> second_float_input({2}, extra_floats.data());
   ortc::Tensor<int64_t> int_input({2}, ints.data());
   ortc::Tensor<int64_t> int_output(&CppAllocator::Instance());
-  SpoofedFloatTensor spoofed_float;
 
   // Uninitialized KernelStruct rejects invocation before dereferencing instance_.
   {
@@ -120,10 +108,6 @@ TEST(KernelRunnerTest, ValidatesCountsTypesAndSpecializationsOnFunctionAndStruct
     // Mismatched input element type.
     TensorArgs bad_type_in{&int_input};
     EXPECT_EQ(kernel->Invoke(bad_type_in, outputs.args).Code(), kOrtxErrorInvalidArgument);
-
-    // Custom TensorBase spoofing ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT without Tensor<float> layout.
-    TensorArgs spoofed_in{&spoofed_float};
-    EXPECT_EQ(kernel->Invoke(spoofed_in, outputs.args).Code(), kOrtxErrorInvalidArgument);
 
     // Missing input, extra input (with output), and extra input paired with missing output (same total count == 2).
     TensorArgs no_inputs;
@@ -174,6 +158,10 @@ TEST(KernelRunnerTest, DistinguishesStringFromStringViewSpecializationsWithoutRt
   TensorArgs bad_in{&sv_in};
   TensorArgs good_out{&str_out};
   EXPECT_EQ(str_kernel->Invoke(bad_in, good_out).Code(), kOrtxErrorInvalidArgument);
+
+  ortc::Tensor<std::string_view> sv_moved = std::move(sv_in);
+  TensorArgs bad_moved_in{&sv_moved};
+  EXPECT_EQ(str_kernel->Invoke(bad_moved_in, good_out).Code(), kOrtxErrorInvalidArgument);
 
   TensorArgs good_in{&str_in};
   TensorArgs bad_out{&sv_out};
@@ -351,15 +339,7 @@ TEST(KernelRunnerTest, StackTensorsHandlesLeadingEmptyTensorMixedAxesAndRejectsM
     EXPECT_EQ(OrtxRunner::StackTensors(empty_first_surplus_second, empty_output_slots, &CppAllocator::Instance()).Code(),
               kOrtxErrorInvalidArgument);
 
-    // Unsupported TensorBase subclasses (unknown C++ type or non-fixed-size string tensors) are rejected cleanly.
-    SpoofedFloatTensor spoofed_a;
-    SpoofedFloatTensor spoofed_b;
-    std::vector<TensorArgs> spoofed_batch{{&spoofed_a}, {&spoofed_b}};
-    std::vector<TensorPtr> spoofed_outputs;
-    spoofed_outputs.push_back(std::make_unique<SpoofedFloatTensor>());
-    EXPECT_EQ(OrtxRunner::StackTensors(spoofed_batch, spoofed_outputs, &CppAllocator::Instance()).Code(),
-              kOrtxErrorInvalidArgument);
-
+    // Non-fixed-size string and string_view tensors are rejected cleanly by StackTensors.
     ortc::Tensor<std::string> str_a(std::vector<std::string>{"hello"});
     ortc::Tensor<std::string> str_b(std::vector<std::string>{"world"});
     std::vector<TensorArgs> str_batch{{&str_a}, {&str_b}};
@@ -369,7 +349,62 @@ TEST(KernelRunnerTest, StackTensorsHandlesLeadingEmptyTensorMixedAxesAndRejectsM
               kOrtxErrorInvalidArgument);
   }
 
-  // 4. Per-axis padding overflow (both int64_t element-count overflow and size_t byte-size overflow) is rejected
+  // 4. Reusing a preallocated output tensor with a smaller initial shape recreates allocator-backed storage safely,
+  // while incompatible unowned preallocated destinations are rejected without overflowing the smaller buffer.
+  {
+    struct TrackingAllocator : ortc::IAllocator {
+      size_t alloc_calls{0};
+      size_t free_calls{0};
+      size_t last_alloc_bytes{0};
+      void* Alloc(size_t size) override {
+        ++alloc_calls;
+        last_alloc_bytes = size;
+        return size > 0 ? std::malloc(size) : nullptr;
+      }
+      void Free(void* p) override {
+        if (p != nullptr) {
+          ++free_calls;
+          std::free(p);
+        }
+      }
+    } tracking_alloc;
+
+    auto reusable_out = std::make_unique<ortc::Tensor<float>>(&tracking_alloc);
+    float* initial_buf = reusable_out->Allocate({1});
+    ASSERT_NE(initial_buf, nullptr);
+    initial_buf[0] = 99.0f;
+    EXPECT_EQ(reusable_out->AsSpan().size(), 1U);
+    ASSERT_EQ(tracking_alloc.alloc_calls, 1U);
+    ASSERT_EQ(tracking_alloc.last_alloc_bytes, sizeof(float));
+
+    std::vector<TensorPtr> outputs;
+    outputs.push_back(std::move(reusable_out));
+
+    std::vector<float> two_vals{4.0f, 8.0f};
+    ortc::Tensor<float> src_two({2}, two_vals.data());
+    std::vector<TensorArgs> one_by_two_batch{{&src_two}};
+    ASSERT_TRUE(OrtxRunner::StackTensors(one_by_two_batch, outputs, &tracking_alloc).IsOk());
+    EXPECT_EQ(tracking_alloc.alloc_calls, 2U);
+    EXPECT_EQ(tracking_alloc.free_calls, 1U);
+    EXPECT_EQ(tracking_alloc.last_alloc_bytes, 2 * sizeof(float));
+
+    const auto* resized = static_cast<const ortc::Tensor<float>*>(outputs[0].get());
+    ASSERT_EQ(resized->Shape(), (std::vector<int64_t>{1, 2}));
+    ASSERT_EQ(resized->SizeInBytes(), 2 * sizeof(float));
+    EXPECT_FLOAT_EQ(resized->Data()[0], 4.0f);
+    EXPECT_FLOAT_EQ(resized->Data()[1], 8.0f);
+
+    // Unowned preallocated destination with shape {1} cannot be resized to {1, 2} and must not write past 1 float.
+    float guarded_buf[2]{11.0f, -777.0f};
+    std::vector<TensorPtr> fixed_outputs;
+    fixed_outputs.push_back(std::make_unique<ortc::Tensor<float>>(std::vector<int64_t>{1}, &guarded_buf[0]));
+    EXPECT_EQ(OrtxRunner::StackTensors(one_by_two_batch, fixed_outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+    EXPECT_FLOAT_EQ(guarded_buf[0], 11.0f);
+    EXPECT_FLOAT_EQ(guarded_buf[1], -777.0f);
+  }
+
+  // 5. Per-axis padding overflow (both int64_t element-count overflow and size_t byte-size overflow) is rejected
   // before allocation, while large zero-element trailing shapes succeed immediately without hanging or allocating.
   {
     struct CountingAllocator : ortc::IAllocator {

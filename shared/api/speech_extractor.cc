@@ -94,7 +94,7 @@ OrtxStatus SpeechFeatureExtractor::DoCall(ort_extensions::span<AudioRawData> raw
   auto results = op_plan_.AllocateOutputs(runner.GetAllocator());
   status = OrtxRunner::StackTensors(outputs, results, runner.GetAllocator());
   if (status.IsOk()) {
-    if (results.empty() || results[0] == nullptr || results[0]->CppType() != ortc::TensorCppType::kFloat) {
+    if (results.empty() || results[0] == nullptr || !ortc::IsTensorOfType<float>(*results[0])) {
       return {kOrtxErrorInvalidArgument, "[SpeechFeatureExtractor]: expected float output tensor."};
     }
     log_mel.reset(static_cast<ortc::Tensor<float>*>(results[0].release()));
@@ -105,8 +105,8 @@ OrtxStatus SpeechFeatureExtractor::DoCall(ort_extensions::span<AudioRawData> raw
 
 // Change audio_embed_size data shape to 1-dim to align the original Python code
 OrtxStatus Phi4AudioEmbed::AlignOutputs(std::vector<TensorPtr>& audio_result) {
-  if (audio_result.empty() || audio_result.back() == nullptr ||
-      audio_result.back()->CppType() != ortc::TensorCppType::kInt64 || audio_result.back()->Shape().empty()) {
+  if (audio_result.empty() || audio_result.back() == nullptr || !audio_result.back()->IsInitialized() ||
+      !ortc::IsTensorOfType<int64_t>(*audio_result.back()) || audio_result.back()->Shape().empty()) {
     return {kOrtxErrorInvalidArgument, "[Phi4AudioEmbed]: expected non-empty int64 embed size tensor."};
   }
   int64_t elem_count = 0;

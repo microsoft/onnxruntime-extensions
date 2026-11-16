@@ -152,16 +152,26 @@ public:
   }
 
   void* Initialize(const std::vector<int64_t>& shape, size_t element_size) override {
-    if (IsInitialized())
-      return buffer_;
-    assert(allocator_);
     int64_t n_elem = 0;
     size_t buffer_size = 0;
     if (!TryComputeTensorSize(shape, element_size, n_elem, buffer_size)) {
       return nullptr;
     }
+    if (IsInitialized() && *shape_ == shape && (n_elem == 0 || buffer_ != nullptr)) {
+      return buffer_;
+    }
+    if (!allocator_) {
+      return nullptr;
+    }
+    void* new_buffer = allocator_->Alloc(buffer_size);
+    if (n_elem > 0 && new_buffer == nullptr) {
+      return nullptr;
+    }
+    if (buffer_) {
+      allocator_->Free(buffer_);
+    }
+    buffer_ = new_buffer;
     shape_ = shape;
-    buffer_ = allocator_->Alloc(buffer_size);
     return buffer_;
   }
 
@@ -218,80 +228,82 @@ constexpr ONNXTensorElementDataType GetOrtDType(){
   }
 }
 
-enum class TensorCppType : uint8_t {
-  kUnknown = 0,
-  kBool,
-  kFloat,
-  kDouble,
-  kFloat16,
-  kBFloat16,
-  kUInt8,
-  kInt8,
-  kUInt16,
-  kInt16,
-  kUInt32,
-  kInt32,
-  kUInt64,
-  kInt64,
-  kString,
-  kStringView,
-};
-
-template <typename T>
-constexpr TensorCppType GetTensorCppType() {
-  using TT = std::remove_cv_t<std::remove_reference_t<T>>;
-  if constexpr (std::is_same_v<TT, bool>)
-    return TensorCppType::kBool;
-  else if constexpr (std::is_same_v<TT, float>)
-    return TensorCppType::kFloat;
-  else if constexpr (std::is_same_v<TT, double>)
-    return TensorCppType::kDouble;
+constexpr size_t GetTensorElementByteSize(ONNXTensorElementDataType dtype) {
+  switch (dtype) {
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL:
+      return sizeof(bool);
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8:
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8:
+      return sizeof(uint8_t);
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16:
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16:
+      return sizeof(uint16_t);
 #if ORT_API_VERSION >= 16
-  else if constexpr (std::is_same_v<TT, MFloat16>)
-    return TensorCppType::kFloat16;
-  else if constexpr (std::is_same_v<TT, BFloat16>)
-    return TensorCppType::kBFloat16;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16:
+      return sizeof(MFloat16);
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16:
+      return sizeof(BFloat16);
 #endif  // ORT_API_VERSION >= 16
-  else if constexpr (std::is_same_v<TT, uint8_t>)
-    return TensorCppType::kUInt8;
-  else if constexpr (std::is_same_v<TT, int8_t>)
-    return TensorCppType::kInt8;
-  else if constexpr (std::is_same_v<TT, uint16_t>)
-    return TensorCppType::kUInt16;
-  else if constexpr (std::is_same_v<TT, int16_t>)
-    return TensorCppType::kInt16;
-  else if constexpr (std::is_same_v<TT, uint32_t>)
-    return TensorCppType::kUInt32;
-  else if constexpr (std::is_same_v<TT, int32_t>)
-    return TensorCppType::kInt32;
-  else if constexpr (std::is_same_v<TT, uint64_t>)
-    return TensorCppType::kUInt64;
-  else if constexpr (std::is_same_v<TT, int64_t>)
-    return TensorCppType::kInt64;
-  else if constexpr (std::is_same_v<TT, std::string>)
-    return TensorCppType::kString;
-  else if constexpr (std::is_same_v<TT, std::string_view>)
-    return TensorCppType::kStringView;
-  else {
-    constexpr bool always_false = !std::is_same_v<TT, TT>;
-    static_assert(always_false, "Invalid tensor C++ type");
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:
+      return sizeof(float);
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT32:
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
+      return sizeof(uint32_t);
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE:
+      return sizeof(double);
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT64:
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
+      return sizeof(uint64_t);
+    default:
+      return 0;
   }
 }
+
+template <typename T>
+class Tensor;
 
 class TensorBase : public Arg {
 public:
   virtual ~TensorBase() = default;
 
-  virtual ONNXTensorElementDataType Type() const = 0; 
-  virtual TensorCppType CppType() const { return TensorCppType::kUnknown; }
-  virtual size_t ElementSize() const { return 0; }
+  virtual ONNXTensorElementDataType Type() const = 0;
+  virtual bool IsInitialized() const = 0;
   virtual const std::vector<int64_t>& Shape() const = 0;
   virtual int64_t NumberOfElement() const = 0;
   virtual const void* DataRaw() const = 0;
   virtual size_t SizeInBytes() const = 0;
 
   virtual std::byte* AllocateRaw(const std::vector<int64_t>& shape) = 0;
+
+  bool IsStringView() const noexcept { return is_string_view_; }
+
+private:
+  explicit TensorBase(bool is_string_view = false) noexcept : is_string_view_(is_string_view) {}
+  TensorBase(const TensorBase&) noexcept = default;
+  TensorBase& operator=(const TensorBase&) noexcept = default;
+  TensorBase(TensorBase&&) noexcept = default;
+  TensorBase& operator=(TensorBase&&) noexcept = default;
+
+  template <typename T>
+  friend class Tensor;
+
+  bool is_string_view_{false};
 };
+
+template <typename T>
+inline bool IsTensorOfType(const TensorBase& tensor) {
+  using TT = std::remove_cv_t<std::remove_reference_t<T>>;
+  if (tensor.Type() != GetOrtDType<TT>()) {
+    return false;
+  }
+  if constexpr (std::is_same_v<TT, std::string>) {
+    return !tensor.IsStringView();
+  } else if constexpr (std::is_same_v<TT, std::string_view>) {
+    return tensor.IsStringView();
+  } else {
+    return true;
+  }
+}
 
 template <typename T>
 class Tensor : public TensorBase {
@@ -320,20 +332,16 @@ class Tensor : public TensorBase {
     return *this;
   }
 
-  operator bool() const {
+  bool IsInitialized() const override {
     return storage_ && storage_->IsInitialized();
+  }
+
+  operator bool() const {
+    return IsInitialized();
   }
 
   ONNXTensorElementDataType Type() const override {
     return GetOrtDType<T>();
-  }
-
-  TensorCppType CppType() const override {
-    return GetTensorCppType<TT>();
-  }
-
-  size_t ElementSize() const override {
-    return sizeof(TT);
   }
 
   const std::vector<int64_t>& Shape() const override {
@@ -404,6 +412,7 @@ class Tensor : public TensorBase {
   TT* Allocate(const std::vector<int64_t>& shape) {
     if (!storage_)
       ORTX_CXX_API_THROW("tensor not initialized.", ORT_RUNTIME_EXCEPTION);
+    span_ = {};
     // it should be OK to allocate multiple times
     void* buffer = storage_->Initialize(shape, sizeof(TT));
 #if ORT_API_VERSION >= 16
@@ -544,8 +553,8 @@ class Tensor<std::string> : public TensorBase {
     return GetOrtDType<std::string>();
   }
 
-  TensorCppType CppType() const override {
-    return TensorCppType::kString;
+  bool IsInitialized() const override {
+    return storage_ && storage_->IsInitialized();
   }
 
   const strings& Data() const {
@@ -620,16 +629,18 @@ class Tensor<std::string_view> : public TensorBase {
  public:
   using strings = std::vector<std::string_view>;
 
-  Tensor(std::unique_ptr<IStringTensorStorage<std::string_view>> storage) : storage_(std::move(storage)) {}
+  Tensor(std::unique_ptr<IStringTensorStorage<std::string_view>> storage)
+      : TensorBase(true), storage_(std::move(storage)) {}
 
-  Tensor(const strings& ss) : storage_(std::make_unique<EagerStringTensorStorage<std::string_view>>(ss)) {}
+  Tensor(const strings& ss)
+      : TensorBase(true), storage_(std::make_unique<EagerStringTensorStorage<std::string_view>>(ss)) {}
 
   ONNXTensorElementDataType Type() const override {
     return GetOrtDType<std::string_view>();
   }
 
-  TensorCppType CppType() const override {
-    return TensorCppType::kStringView;
+  bool IsInitialized() const override {
+    return storage_ && storage_->IsInitialized();
   }
 
   const strings& Data() const {

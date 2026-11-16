@@ -41,9 +41,9 @@ class KernelDef {
 
   template <typename X>
   struct TensorElementType<ortc::Tensor<X>> {
+    using ValueType = X;
     static constexpr bool is_tensor = true;
     static ONNXTensorElementDataType OrtType() { return ortc::GetOrtDType<X>(); }
-    static constexpr ortc::TensorCppType CppType() { return ortc::GetTensorCppType<X>(); }
   };
 
   template <typename T>
@@ -76,8 +76,7 @@ class KernelDef {
       return false;
     }
     if constexpr (TensorElementType<A>::is_tensor) {
-      return tensors[n]->CppType() == TensorElementType<A>::CppType() &&
-             tensors[n]->Type() == TensorElementType<A>::OrtType();
+      return ortc::IsTensorOfType<typename TensorElementType<A>::ValueType>(*tensors[n]);
     } else if constexpr (std::is_same_v<A, ortc::TensorBase>) {
       return true;
     } else {
@@ -668,12 +667,12 @@ class OrtxRunner {
       }
     }
     for (size_t axis = 0; axis < num_outputs; ++axis) {
-      if (arg_lists[0][axis] == nullptr || outputs[axis] == nullptr) {
-        return {kOrtxErrorInvalidArgument, "[StackTensors]: null tensor in stack arguments."};
+      if (arg_lists[0][axis] == nullptr || !arg_lists[0][axis]->IsInitialized() || outputs[axis] == nullptr) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: null or uninitialized tensor in stack arguments."};
       }
-      const auto expected_cpp_type = outputs[axis]->CppType();
-      const size_t element_size = outputs[axis]->ElementSize();
-      if (expected_cpp_type == ortc::TensorCppType::kUnknown || element_size == 0) {
+      const auto expected_dtype = outputs[axis]->Type();
+      const size_t element_size = ortc::GetTensorElementByteSize(expected_dtype);
+      if (element_size == 0) {
         return {kOrtxErrorInvalidArgument, "[StackTensors]: unsupported output tensor type."};
       }
       std::vector<ortc::TensorBase*> ts_ptrs;
@@ -682,8 +681,8 @@ class OrtxRunner {
 
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
-        if (ts[axis] == nullptr || ts[axis]->CppType() != expected_cpp_type) {
-          return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched tensor type across batch."};
+        if (ts[axis] == nullptr || !ts[axis]->IsInitialized() || ts[axis]->Type() != expected_dtype) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched or uninitialized tensor across batch."};
         }
         const auto& cur_shape = ts[axis]->Shape();
         int64_t cur_elems = 0;
@@ -722,7 +721,14 @@ class OrtxRunner {
       if (!ortc::TryComputeTensorSize(output_shape, element_size, out_elems, out_bytes)) {
         return {kOrtxErrorInvalidArgument, "[StackTensors]: stacked tensor size overflows."};
       }
+      const bool was_initialized = outputs[axis]->IsInitialized();
       std::byte* tensor_buf = outputs[axis]->AllocateRaw(output_shape);
+      if (!outputs[axis]->IsInitialized() ||
+          outputs[axis]->Shape() != output_shape ||
+          outputs[axis]->SizeInBytes() < out_bytes) {
+        return {was_initialized ? kOrtxErrorInvalidArgument : kOrtxErrorOutOfMemory,
+                "[StackTensors]: output tensor allocation does not match stacked shape."};
+      }
       if (out_elems > 0 && tensor_buf == nullptr) {
         return {kOrtxErrorOutOfMemory, "[StackTensors]: failed to allocate stacked output tensor."};
       }
