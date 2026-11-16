@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 #pragma once
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <numeric>
 #include <type_traits>
@@ -80,6 +82,45 @@ public:
   virtual void Free(void* p) = 0;
 };
 
+inline bool TryComputeElementCount(const std::vector<int64_t>& shape, int64_t& num_elements) {
+  bool has_zero = false;
+  int64_t non_zero_product = 1;
+  for (int64_t dim : shape) {
+    if (dim < 0) {
+      return false;
+    }
+    if (dim == 0) {
+      has_zero = true;
+      continue;
+    }
+    if (dim > (std::numeric_limits<int64_t>::max)() / non_zero_product) {
+      return false;
+    }
+    non_zero_product *= dim;
+  }
+  num_elements = has_zero ? 0 : non_zero_product;
+  return true;
+}
+
+inline bool TryComputeTensorSize(const std::vector<int64_t>& shape,
+                                 size_t element_size,
+                                 int64_t& num_elements,
+                                 size_t& byte_size) {
+  if (!TryComputeElementCount(shape, num_elements)) {
+    return false;
+  }
+  if (num_elements == 0 || element_size == 0) {
+    byte_size = 0;
+    return true;
+  }
+  if (static_cast<uint64_t>(num_elements) >
+      static_cast<uint64_t>((std::numeric_limits<size_t>::max)() / element_size)) {
+    return false;
+  }
+  byte_size = static_cast<size_t>(num_elements) * element_size;
+  return true;
+}
+
 
 class OrtEagerTensorStorage : public ITensorStorage {
 public:
@@ -114,9 +155,12 @@ public:
     if (IsInitialized())
       return buffer_;
     assert(allocator_);
+    int64_t n_elem = 0;
+    size_t buffer_size = 0;
+    if (!TryComputeTensorSize(shape, element_size, n_elem, buffer_size)) {
+      return nullptr;
+    }
     shape_ = shape;
-    int64_t n_elem = std::accumulate(shape.begin(), shape.end(), 1LL, std::multiplies<int64_t>());
-    auto buffer_size = n_elem * element_size;
     buffer_ = allocator_->Alloc(buffer_size);
     return buffer_;
   }
@@ -240,6 +284,7 @@ public:
 
   virtual ONNXTensorElementDataType Type() const = 0; 
   virtual TensorCppType CppType() const { return TensorCppType::kUnknown; }
+  virtual size_t ElementSize() const { return 0; }
   virtual const std::vector<int64_t>& Shape() const = 0;
   virtual int64_t NumberOfElement() const = 0;
   virtual const void* DataRaw() const = 0;
@@ -287,6 +332,10 @@ class Tensor : public TensorBase {
     return GetTensorCppType<TT>();
   }
 
+  size_t ElementSize() const override {
+    return sizeof(TT);
+  }
+
   const std::vector<int64_t>& Shape() const override {
     if (!storage_)
       ORTX_CXX_API_THROW("tensor not initialized.", ORT_RUNTIME_EXCEPTION);
@@ -296,8 +345,10 @@ class Tensor : public TensorBase {
   int64_t NumberOfElement() const override {
     if (!storage_)
       ORTX_CXX_API_THROW("tensor not initialized.", ORT_RUNTIME_EXCEPTION);
-    auto& shape = storage_->Shape();
-    return std::accumulate(shape.begin(), shape.end(), 1LL, std::multiplies<int64_t>());
+    int64_t n_elem = 0;
+    if (!TryComputeElementCount(storage_->Shape(), n_elem))
+      ORTX_CXX_API_THROW("tensor shape element count overflow.", ORT_RUNTIME_EXCEPTION);
+    return n_elem;
   }
 
   std::string Shape2Str() const {
@@ -343,7 +394,11 @@ class Tensor : public TensorBase {
   size_t SizeInBytes() const override {
     if (!storage_)
       ORTX_CXX_API_THROW("tensor not initialized.", ORT_RUNTIME_EXCEPTION);
-    return NumberOfElement() * sizeof(TT);
+    int64_t n_elem = 0;
+    size_t byte_size = 0;
+    if (!TryComputeTensorSize(storage_->Shape(), sizeof(TT), n_elem, byte_size))
+      ORTX_CXX_API_THROW("tensor byte size overflow.", ORT_RUNTIME_EXCEPTION);
+    return byte_size;
   }
 
   TT* Allocate(const std::vector<int64_t>& shape) {
@@ -502,8 +557,10 @@ class Tensor<std::string> : public TensorBase {
   }
 
   int64_t NumberOfElement() const override {
-    auto& shape = storage_->Shape();
-    return std::accumulate(shape.begin(), shape.end(), 1LL, std::multiplies<int64_t>());
+    int64_t n_elem = 0;
+    if (!TryComputeElementCount(storage_->Shape(), n_elem))
+      ORTX_CXX_API_THROW("tensor shape element count overflow.", ORT_RUNTIME_EXCEPTION);
+    return n_elem;
   }
 
   std::string Shape2Str() const {
@@ -584,8 +641,10 @@ class Tensor<std::string_view> : public TensorBase {
   }
 
   int64_t NumberOfElement() const override {
-    auto& shape = storage_->Shape();
-    return std::accumulate(shape.begin(), shape.end(), 1LL, std::multiplies<int64_t>());
+    int64_t n_elem = 0;
+    if (!TryComputeElementCount(storage_->Shape(), n_elem))
+      ORTX_CXX_API_THROW("tensor shape element count overflow.", ORT_RUNTIME_EXCEPTION);
+    return n_elem;
   }
 
   std::string Shape2Str() const {

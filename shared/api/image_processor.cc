@@ -106,17 +106,17 @@ static OrtxStatus StackTensor(const std::vector<TensorArgs>& arg_lists,
   std::vector<TT*> ts_ptrs;
   ts_ptrs.reserve(batch_size);
   const std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
-  for (int64_t dim : shape) {
-    if (dim < 0) {
-      return {kOrtxErrorInvalidArgument, "[ImageProcessor]: negative output tensor dimension."};
-    }
+  int64_t item_elems = 0;
+  size_t item_bytes = 0;
+  if (!ortc::TryComputeTensorSize(shape, sizeof(T), item_elems, item_bytes)) {
+    return {kOrtxErrorInvalidArgument, "[ImageProcessor]: invalid or overflowing output tensor shape."};
   }
   for (const auto& ts : arg_lists) {
     if (axis >= ts.size() || ts[axis] == nullptr ||
         ts[axis]->CppType() != ortc::GetTensorCppType<T>() || shape != ts[axis]->Shape()) {
       return {kOrtxErrorInvalidArgument, "[ImageProcessor]: mismatched output tensor type or shape."};
     }
-    if (ts[axis]->NumberOfElement() > 0 && ts[axis]->DataRaw() == nullptr) {
+    if (item_elems > 0 && ts[axis]->DataRaw() == nullptr) {
       return {kOrtxErrorInvalidArgument, "[ImageProcessor]: non-empty output tensor has null data buffer."};
     }
     ts_ptrs.push_back(static_cast<TT*>(ts[axis]));
@@ -125,17 +125,21 @@ static OrtxStatus StackTensor(const std::vector<TensorArgs>& arg_lists,
   auto output = std::make_unique<TT>(allocator);
   std::vector<int64_t> output_shape = shape;
   output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
+  int64_t out_elems = 0;
+  size_t out_bytes = 0;
+  if (!ortc::TryComputeTensorSize(output_shape, sizeof(T), out_elems, out_bytes)) {
+    return {kOrtxErrorInvalidArgument, "[ImageProcessor]: stacked output tensor size overflows."};
+  }
 
   char* buff = reinterpret_cast<char*>(output->Allocate(output_shape));
-  if (output->NumberOfElement() > 0 && buff == nullptr) {
+  if (out_elems > 0 && buff == nullptr) {
     return {kOrtxErrorOutOfMemory, "[ImageProcessor]: failed to allocate stacked output tensor."};
   }
-  for (size_t i = 0; i < batch_size; ++i) {
-    auto* ts = ts_ptrs[i];
-    const char* ts_buff = reinterpret_cast<const char*>(ts->DataRaw());
-    const auto ts_size = ts->SizeInBytes();
-    if (ts_size > 0 && ts_buff != nullptr) {
-      std::memcpy(buff + i * ts_size, ts_buff, ts_size);
+  if (item_bytes > 0) {
+    for (size_t i = 0; i < batch_size; ++i) {
+      auto* ts = ts_ptrs[i];
+      const char* ts_buff = reinterpret_cast<const char*>(ts->DataRaw());
+      std::memcpy(buff + i * item_bytes, ts_buff, item_bytes);
     }
   }
 

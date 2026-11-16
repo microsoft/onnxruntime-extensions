@@ -671,27 +671,27 @@ class OrtxRunner {
       if (arg_lists[0][axis] == nullptr || outputs[axis] == nullptr) {
         return {kOrtxErrorInvalidArgument, "[StackTensors]: null tensor in stack arguments."};
       }
+      const auto expected_cpp_type = outputs[axis]->CppType();
+      const size_t element_size = outputs[axis]->ElementSize();
+      if (expected_cpp_type == ortc::TensorCppType::kUnknown || element_size == 0) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: unsupported output tensor type."};
+      }
       std::vector<ortc::TensorBase*> ts_ptrs;
       ts_ptrs.reserve(arg_lists.size());
       std::vector<int64_t> max_shape = arg_lists[0][axis]->Shape();
-      for (int64_t dim : max_shape) {
-        if (dim < 0) {
-          return {kOrtxErrorInvalidArgument, "[StackTensors]: negative tensor dimension."};
-        }
-      }
 
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
-        if (ts[axis] == nullptr || ts[axis]->CppType() != outputs[axis]->CppType()) {
+        if (ts[axis] == nullptr || ts[axis]->CppType() != expected_cpp_type) {
           return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched tensor type across batch."};
         }
         const auto& cur_shape = ts[axis]->Shape();
-        for (int64_t dim : cur_shape) {
-          if (dim < 0) {
-            return {kOrtxErrorInvalidArgument, "[StackTensors]: negative tensor dimension."};
-          }
+        int64_t cur_elems = 0;
+        size_t cur_bytes = 0;
+        if (!ortc::TryComputeTensorSize(cur_shape, element_size, cur_elems, cur_bytes)) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: invalid or overflowing tensor shape."};
         }
-        if (ts[axis]->NumberOfElement() > 0 && ts[axis]->DataRaw() == nullptr) {
+        if (cur_elems > 0 && ts[axis]->DataRaw() == nullptr) {
           return {kOrtxErrorInvalidArgument, "[StackTensors]: non-empty tensor has null data buffer."};
         }
         if (cur_shape != max_shape) {
@@ -717,13 +717,19 @@ class OrtxRunner {
 
       std::vector<int64_t> output_shape = max_shape;
       output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
+      int64_t out_elems = 0;
+      size_t out_bytes = 0;
+      if (!ortc::TryComputeTensorSize(output_shape, element_size, out_elems, out_bytes)) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: stacked tensor size overflows."};
+      }
       std::byte* tensor_buf = outputs[axis]->AllocateRaw(output_shape);
-      const int64_t out_elems = outputs[axis]->NumberOfElement();
       if (out_elems > 0 && tensor_buf == nullptr) {
         return {kOrtxErrorOutOfMemory, "[StackTensors]: failed to allocate stacked output tensor."};
       }
-      const size_t element_size = out_elems > 0 ? outputs[axis]->SizeInBytes() / static_cast<size_t>(out_elems) : 0;
-      auto ts_size = outputs[axis]->SizeInBytes() / batch_size;
+      if (out_elems == 0) {
+        continue;
+      }
+      const size_t ts_size = out_bytes / batch_size;
       for (size_t i = 0; i < batch_size; ++i) {
         auto ts = ts_ptrs[i];
         const std::byte* ts_buff = reinterpret_cast<const std::byte*>(ts->DataRaw());

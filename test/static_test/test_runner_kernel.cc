@@ -350,5 +350,75 @@ TEST(KernelRunnerTest, StackTensorsHandlesLeadingEmptyTensorMixedAxesAndRejectsM
     std::vector<TensorPtr> empty_output_slots;
     EXPECT_EQ(OrtxRunner::StackTensors(empty_first_surplus_second, empty_output_slots, &CppAllocator::Instance()).Code(),
               kOrtxErrorInvalidArgument);
+
+    // Unsupported TensorBase subclasses (unknown C++ type or non-fixed-size string tensors) are rejected cleanly.
+    SpoofedFloatTensor spoofed_a;
+    SpoofedFloatTensor spoofed_b;
+    std::vector<TensorArgs> spoofed_batch{{&spoofed_a}, {&spoofed_b}};
+    std::vector<TensorPtr> spoofed_outputs;
+    spoofed_outputs.push_back(std::make_unique<SpoofedFloatTensor>());
+    EXPECT_EQ(OrtxRunner::StackTensors(spoofed_batch, spoofed_outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+
+    ortc::Tensor<std::string> str_a(std::vector<std::string>{"hello"});
+    ortc::Tensor<std::string> str_b(std::vector<std::string>{"world"});
+    std::vector<TensorArgs> str_batch{{&str_a}, {&str_b}};
+    std::vector<TensorPtr> str_outputs;
+    str_outputs.push_back(std::make_unique<ortc::Tensor<std::string>>());
+    EXPECT_EQ(OrtxRunner::StackTensors(str_batch, str_outputs, &CppAllocator::Instance()).Code(),
+              kOrtxErrorInvalidArgument);
+  }
+
+  // 4. Per-axis padding overflow (both int64_t element-count overflow and size_t byte-size overflow) is rejected
+  // before allocation, while large zero-element trailing shapes succeed immediately without hanging or allocating.
+  {
+    struct CountingAllocator : ortc::IAllocator {
+      size_t alloc_calls{0};
+      void* Alloc(size_t size) override {
+        ++alloc_calls;
+        return size > 0 ? std::malloc(size) : nullptr;
+      }
+      void Free(void* p) override { std::free(p); }
+    } counting_alloc;
+
+    // Two valid 0-byte empty inputs whose per-axis max {1<<32, 1<<32} overflows int64_t element count.
+    ortc::Tensor<float> empty_wide({0, 1LL << 32}, nullptr);
+    ortc::Tensor<float> empty_tall({1LL << 32, 0}, nullptr);
+    std::vector<TensorArgs> int64_overflow_batch{{&empty_wide}, {&empty_tall}};
+    std::vector<TensorPtr> outputs;
+    outputs.push_back(std::make_unique<ortc::Tensor<float>>(&counting_alloc));
+    EXPECT_EQ(OrtxRunner::StackTensors(int64_overflow_batch, outputs, &counting_alloc).Code(),
+              kOrtxErrorInvalidArgument);
+    EXPECT_EQ(counting_alloc.alloc_calls, 0U);
+
+    // Two valid 0-byte empty float inputs whose stacked element count (2 * 2^31 * 2^30 = 2^62) fits in int64_t,
+    // while byte size (2^62 * sizeof(float) = 2^64) overflows size_t.
+    ortc::Tensor<float> empty_bytes_a({0, 1LL << 30}, nullptr);
+    ortc::Tensor<float> empty_bytes_b({1LL << 31, 0}, nullptr);
+    std::vector<TensorArgs> byte_overflow_batch{{&empty_bytes_a}, {&empty_bytes_b}};
+    EXPECT_EQ(OrtxRunner::StackTensors(byte_overflow_batch, outputs, &counting_alloc).Code(),
+              kOrtxErrorInvalidArgument);
+    EXPECT_EQ(counting_alloc.alloc_calls, 0U);
+
+    // Direct Tensor::Allocate also rejects byte-size overflow without invoking the underlying allocator.
+    ortc::Tensor<float> direct_overflow(&counting_alloc);
+    EXPECT_EQ(direct_overflow.Allocate({2, 1LL << 31, 1LL << 30}), nullptr);
+    EXPECT_EQ(counting_alloc.alloc_calls, 0U);
+
+    // Non-zero stride overflow hidden behind a zero axis {0, 1<<40, 1<<40} is rejected.
+    ortc::Tensor<float> stride_overflow({0, 1LL << 40, 1LL << 40}, nullptr);
+    std::vector<TensorArgs> stride_overflow_batch{{&stride_overflow}, {&stride_overflow}};
+    EXPECT_EQ(OrtxRunner::StackTensors(stride_overflow_batch, outputs, &counting_alloc).Code(),
+              kOrtxErrorInvalidArgument);
+    EXPECT_EQ(counting_alloc.alloc_calls, 0U);
+
+    // Large trailing-zero shapes {1<<30, 0} and {1<<31, 0} remain valid 0-element outputs and skip CopyOrPadTensor.
+    ortc::Tensor<float> trailing_zero_a({1LL << 30, 0}, nullptr);
+    ortc::Tensor<float> trailing_zero_b({1LL << 31, 0}, nullptr);
+    std::vector<TensorArgs> trailing_zero_batch{{&trailing_zero_a}, {&trailing_zero_b}};
+    ASSERT_TRUE(OrtxRunner::StackTensors(trailing_zero_batch, outputs, &counting_alloc).IsOk());
+    EXPECT_EQ(outputs[0]->Shape(), (std::vector<int64_t>{2, 1LL << 31, 0}));
+    EXPECT_EQ(outputs[0]->NumberOfElement(), 0);
+    EXPECT_EQ(outputs[0]->SizeInBytes(), 0U);
   }
 }

@@ -109,11 +109,21 @@ OrtxStatus Phi4AudioEmbed::AlignOutputs(std::vector<TensorPtr>& audio_result) {
       audio_result.back()->CppType() != ortc::TensorCppType::kInt64 || audio_result.back()->Shape().empty()) {
     return {kOrtxErrorInvalidArgument, "[Phi4AudioEmbed]: expected non-empty int64 embed size tensor."};
   }
+  int64_t elem_count = 0;
+  size_t byte_size = 0;
+  const int64_t audio_count = audio_result.back()->Shape()[0];
+  if (audio_count < 0 ||
+      !ortc::TryComputeTensorSize(audio_result.back()->Shape(), sizeof(int64_t), elem_count, byte_size) ||
+      elem_count < audio_count || (audio_count > 0 && audio_result.back()->DataRaw() == nullptr)) {
+    return {kOrtxErrorInvalidArgument, "[Phi4AudioEmbed]: invalid embed size tensor shape or buffer."};
+  }
   auto ts_embed_size = std::move(audio_result.back());
   audio_result.pop_back();
   auto new_ts_size = std::make_unique<ortc::Tensor<float>>(&CppAllocator::Instance());
-  int64_t audio_count = ts_embed_size->Shape()[0];
   auto new_embed_size_data = new_ts_size->Allocate({audio_count});
+  if (audio_count > 0 && new_embed_size_data == nullptr) {
+    return {kOrtxErrorOutOfMemory, "[Phi4AudioEmbed]: failed to allocate aligned embed size tensor."};
+  }
   const int64_t* ts_embed_size_data = reinterpret_cast<const int64_t*>(ts_embed_size->DataRaw());
   for (int64_t i = 0; i < audio_count; ++i) {
     new_embed_size_data[i] = static_cast<float>(ts_embed_size_data[i]);
