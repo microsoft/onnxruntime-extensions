@@ -12,9 +12,9 @@ import argparse
 import onnxruntime as _ort
 import onnxruntime_extensions as _ortex
 from transformers import AutoConfig
-from distutils.version import StrictVersion
+from packaging.version import Version
 
-if StrictVersion(_ort.__version__) < StrictVersion('1.8.1'):
+if Version(_ort.__version__) < Version('1.8.1'):
     raise RuntimeError('Full GPT-2 model is only available on onxruntime 1.8.1 and higher version.')
 
 model_name_or_path = "gpt2"
