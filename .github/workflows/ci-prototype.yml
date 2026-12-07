@@ -7,12 +7,18 @@ on:
         description: Include the iOS job (requires the legacy ORT pod archives).
         type: boolean
         default: false
+  push:
+    branches: [main, 'rel-*']
+    paths-ignore:
+      - docs/**
+      - README.md
+      - tutorials/**
   pull_request:
     branches: [main, 'rel-*']
-    paths:
-      - .github/workflows/ci-prototype.yml
-      - .github/actions/setup-android-ci/**
-      - .github/actions/setup-ort-ci/**
+    paths-ignore:
+      - docs/**
+      - README.md
+      - tutorials/**
 
 permissions:
   contents: read
