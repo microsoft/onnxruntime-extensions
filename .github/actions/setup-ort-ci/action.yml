@@ -1,0 +1,48 @@
+name: Set up ONNX Runtime for CI
+description: Fetch the public ONNX Runtime release archive for the x64 runner.
+
+inputs:
+  version:
+    description: ONNX Runtime release version.
+    default: '1.19.2'
+  macos-arch:
+    description: macOS release archive architecture (x86_64 or universal2).
+    default: universal2
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch and extract the release archive
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ORT_RELEASE: ${{ inputs.version }}
+        ORT_MACOS_ARCH: ${{ inputs.macos-arch }}
+      run: |
+        if [[ ! "$ORT_RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::Expected a numeric ONNX Runtime release version"
+          exit 1
+        fi
+        extension=tgz
+        case "$RUNNER_OS" in
+          Linux) platform=linux-x64 ;;
+          macOS)
+            case "$ORT_MACOS_ARCH" in
+              x86_64|universal2) platform="osx-$ORT_MACOS_ARCH" ;;
+              *) echo "::error::Unsupported macOS ONNX Runtime archive architecture"; exit 1 ;;
+            esac ;;
+          Windows) platform=win-x64; extension=zip ;;
+          *) echo "::error::Unsupported ONNX Runtime runner OS"; exit 1 ;;
+        esac
+
+        package="onnxruntime-$platform-$ORT_RELEASE"
+        archive="$package.$extension"
+        directory="$RUNNER_TEMP/ort"
+        mkdir -p "$directory"
+        gh release download "v$ORT_RELEASE" --repo microsoft/onnxruntime --pattern "$archive" --dir "$directory"
+        cmake -E chdir "$directory" cmake -E tar xf "$archive"
+        if [[ ! -f "$directory/$package/include/onnxruntime_c_api.h" ]]; then
+          echo "::error::The ONNX Runtime archive is missing its expected headers"
+          exit 1
+        fi
+        echo "ORT_PACKAGE_DIR=$directory/$package" >> "$GITHUB_ENV"
