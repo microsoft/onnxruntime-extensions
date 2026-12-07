@@ -17,57 +17,63 @@ defaults:
     shell: bash
 
 jobs:
-  android-emulator:
-    name: Android emulator ${{ matrix.suite }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [Java, C++]
+  # Temporarily disabled: fix AVD creation and emulator discovery before re-enabling.
+  # android-emulator:
+  #   name: Android emulator ${{ matrix.suite }}
+  #   runs-on: ubuntu-24.04
+  #   timeout-minutes: 120
+  #   strategy:
+  #     fail-fast: false
+  #     matrix:
+  #       suite: [Java, C++]
+  #   steps:
+  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #       with:
+  #         persist-credentials: false
+  #     - uses: ./.github/actions/setup-android-ci
+  #       with:
+  #         python-version: '3.9'
+  #     - name: Build the Android AAR
+  #       if: matrix.suite == 'Java'
+  #       run: |
+  #         "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-32"
+  #         _BUILD_CFG="x86_64 $RUNNER_TEMP/android_aar" ./build.android
+  #         version=$(cat version.txt)
+  #         aar="$RUNNER_TEMP/android_aar/aar_out/com/microsoft/onnxruntime/onnxruntime-extensions-android/$version/onnxruntime-extensions-android-$version.aar"
+  #         test -s "$aar"
+  #         echo "ORT_EXTENSIONS_AAR_PATH=$aar" >> "$GITHUB_ENV"
+  #     - name: Build Android C++ tests
+  #       if: matrix.suite == 'C++'
+  #       run: |
+  #         python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 \
+  #           --enable_cxx_tests --update --build --parallel 4
+  #     - name: Run tests on the API 31 x86-64 emulator
+  #       env:
+  #         TEST_SUITE: ${{ matrix.suite }}
+  #       run: |
+  #         if [[ ! -c /dev/kvm ]]; then
+  #           echo "::error::The Android emulator requires an x86-64 runner with KVM"
+  #           exit 1
+  #         fi
+  #         sudo chown "$(id -u)" /dev/kvm
+  #         printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools > /dev/null
+  #         adb="$ANDROID_HOME/platform-tools/adb"
+  #         trap '"$adb" emu kill || echo "::warning::Could not stop the Android emulator via adb"' EXIT
+  #         timeout 25m python tools/android/run_android_emulator.py --android-sdk-root "$ANDROID_HOME" \
+  #           --create-avd --system-image "system-images;android-31;default;x86_64" --start \
+  #           --emulator-pid-file "$RUNNER_TEMP/emulator.pid" --emulator-extra-args="-partition-size 2047 -gpu software"
+  #         if [[ "$TEST_SUITE" == 'Java' ]]; then
+  #           cp -R java/src/test/android "$RUNNER_TEMP/android_test"
+  #           cd "$RUNNER_TEMP/android_test" || exit 1
+  #           ./gradlew connectedDebugAndroidTest --no-daemon "-DortExtensionsAarLocalPath=$ORT_EXTENSIONS_AAR_PATH"
+  #         else
+  #           python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 --enable_cxx_tests --test
+  #         fi
+
+  optional-tests-disabled:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-android-ci
-        with:
-          python-version: '3.9'
-      - name: Build the Android AAR
-        if: matrix.suite == 'Java'
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-32"
-          _BUILD_CFG="x86_64 $RUNNER_TEMP/android_aar" ./build.android
-          version=$(cat version.txt)
-          aar="$RUNNER_TEMP/android_aar/aar_out/com/microsoft/onnxruntime/onnxruntime-extensions-android/$version/onnxruntime-extensions-android-$version.aar"
-          test -s "$aar"
-          echo "ORT_EXTENSIONS_AAR_PATH=$aar" >> "$GITHUB_ENV"
-      - name: Build Android C++ tests
-        if: matrix.suite == 'C++'
-        run: |
-          python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 \
-            --enable_cxx_tests --update --build --parallel 4
-      - name: Run tests on the API 31 x86-64 emulator
-        env:
-          TEST_SUITE: ${{ matrix.suite }}
-        run: |
-          if [[ ! -c /dev/kvm ]]; then
-            echo "::error::The Android emulator requires an x86-64 runner with KVM"
-            exit 1
-          fi
-          sudo chown "$(id -u)" /dev/kvm
-          printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools > /dev/null
-          adb="$ANDROID_HOME/platform-tools/adb"
-          trap '"$adb" emu kill || echo "::warning::Could not stop the Android emulator via adb"' EXIT
-          timeout 25m python tools/android/run_android_emulator.py --android-sdk-root "$ANDROID_HOME" \
-            --create-avd --system-image "system-images;android-31;default;x86_64" --start \
-            --emulator-pid-file "$RUNNER_TEMP/emulator.pid" --emulator-extra-args="-partition-size 2047 -gpu software"
-          if [[ "$TEST_SUITE" == 'Java' ]]; then
-            cp -R java/src/test/android "$RUNNER_TEMP/android_test"
-            cd "$RUNNER_TEMP/android_test" || exit 1
-            ./gradlew connectedDebugAndroidTest --no-daemon "-DortExtensionsAarLocalPath=$ORT_EXTENSIONS_AAR_PATH"
-          else
-            python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 --enable_cxx_tests --test
-          fi
+      - run: echo "::notice::Android emulator tests need the AVD creation/discovery fix; ORT nightly tests remain disabled."
 
   # Temporarily disabled: the public ORT nightly job is not ready to run reliably.
   # ort-nightly-cpu:

@@ -48,14 +48,15 @@ For a complete list of verified build configurations see [here](<./ci_matrix.md>
 ### GitHub Actions CI prototypes
 
 [Extensions CI](../.github/workflows/ci-prototype.yml) and [optional CI](../.github/workflows/ci-optional-prototype.yml)
-run alongside Azure Pipelines. They run on pull requests to `main` or `rel-*` that change the corresponding
-workflow or shared setup actions, and support manual dispatch once available on the default branch.
-They are not replacements for the Azure Pipelines checks until the hosted runs are validated.
+run on pull requests to `main` or `rel-*` that change the corresponding workflow or shared setup actions,
+and support manual dispatch once available on the default branch. The Azure Pipelines `ci.yml` and
+`ci_optional.yml` entrypoints were removed; packaging and release pipelines remain. These prototypes do not yet
+run all former checks: the optional Android emulator tests and Windows ORT nightly job are disabled.
 
-The prototypes use GitHub-hosted Ubuntu 24.04, Windows 2022, and Intel macOS 15 images. Android jobs use the
-runner's NDK 27.3.13750724; the optional x86-64 emulator jobs require KVM on Ubuntu. Desktop ORT archives
-come from GitHub Releases using the workflow's read-only token. Windows nightly compatibility still uses
-the public ORT Nightly feed without Azure sign-in.
+The prototypes use GitHub-hosted Ubuntu 24.04, Windows 2022, and Intel macOS 15 images. Android build jobs use
+the runner's NDK 27.3.13750724. The optional x86-64 emulator tests are commented out until AVD creation and
+emulator discovery are fixed. Desktop ORT archives come from GitHub Releases using the workflow's read-only token.
+The Windows ORT nightly job is also commented out.
 
 The iOS job requires a manual run with `run-ios` enabled. It needs Xcode 16.2, the iOS 18.2 simulator,
 and the shared CMake and test app's legacy ORT pod archives. Both legacy archive URLs returned 404 during
