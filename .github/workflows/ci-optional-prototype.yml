@@ -55,6 +55,7 @@ jobs:
             exit 1
           fi
           sudo chown "$(id -u)" /dev/kvm
+          printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools > /dev/null
           adb="$ANDROID_HOME/platform-tools/adb"
           trap '"$adb" emu kill || echo "::warning::Could not stop the Android emulator via adb"' EXIT
           timeout 25m python tools/android/run_android_emulator.py --android-sdk-root "$ANDROID_HOME" \
@@ -92,15 +93,15 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade setuptools pip
-          python -m pip install 'numpy < 2.0.0' 'humanfriendly>=10'
-          python -m pip install --index-url https://pkgs.dev.azure.com/aiinfra/PublicPackages/_packaging/ORT-Nightly/pypi/simple/ ort-nightly
+          python -m pip install 'numpy < 2.0.0' 'humanfriendly>=10' coloredlogs flatbuffers packaging protobuf sympy
           python -m pip install -v -e . --config-settings "ortx-user-option=ort_pkg_dir=$env:ORT_PACKAGE_DIR"
-          # The nightly distribution provides the onnxruntime module under a different package name.
           $requirements = Join-Path $env:RUNNER_TEMP requirements-ort-nightly.txt
           Get-Content requirements-dev.txt | Where-Object { $_ -notmatch '^onnxruntime\s' } | Set-Content $requirements
           python -m pip install -r $requirements
           python -m pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cpu
-          python -c "from importlib.metadata import version; import onnxruntime; assert onnxruntime.__version__ == version('ort-nightly'), onnxruntime.__version__"
+          # Nightlies are published as dev builds of onnxruntime; the feed does not mirror all PyPI dependencies.
+          python -m pip install --pre --no-deps --force-reinstall --index-url https://pkgs.dev.azure.com/aiinfra/PublicPackages/_packaging/ORT-Nightly/pypi/simple/ onnxruntime
+          python -c "import onnxruntime; v = onnxruntime.__version__; print(v); assert '.dev' in v, v"
       - name: Run Python tests
         working-directory: test
         run: python -m pytest . --verbose
