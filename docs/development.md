@@ -45,6 +45,23 @@ Test:
 
 For a complete list of verified build configurations see [here](<./ci_matrix.md>)
 
+### GitHub Actions CI prototypes
+
+[Extensions CI](../.github/workflows/ci-prototype.yml) and [optional CI](../.github/workflows/ci-optional-prototype.yml)
+support manual dispatch. Extensions CI runs on pushes and pull requests to `main` or `rel-*`, excluding
+documentation-only changes. Optional CI runs the Java instrumentation and native C++ suites on an API 31
+x86-64 Android emulator for pull requests to those branches that change Android build or test inputs.
+The Azure Pipelines `ci.yml` and `ci_optional.yml` entrypoints were removed; packaging and release pipelines remain.
+
+The prototypes use GitHub-hosted Ubuntu 24.04, Windows 2022, and Intel macOS 15 images. Android build jobs use
+the runner's NDK 27.3.13750724. Desktop ORT archives come from GitHub Releases using the workflow's read-only token.
+The Windows ORT nightly job remains disabled.
+
+The iOS job requires a manual run with `run-ios` enabled. It needs Xcode 16.2, the iOS 18.2 simulator,
+and the shared CMake and test app's legacy ORT pod archives. Both legacy archive URLs returned 404 during
+prototype validation; verify or replace those dependencies before enabling the iOS job on pull requests.
+These workflows do not publish or sign release packages.
+
 ## Java package
 
 `bash ./build.sh -DOCOS_BUILD_JAVA=ON` to build jar package in out/<OS>/Release folder

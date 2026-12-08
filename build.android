@@ -54,7 +54,7 @@ cmake "$@" \
     -DANDROID_PLATFORM=android-${ANDROID_API_LEVEL}                             \
     -DANDROID_NDK_VERSION=${CURRENT_NDK_VERSION}                                \
     -DOCOS_BUILD_ANDROID=ON                                                     \
-    "${SCRIPT_DIR}" && cmake --build . --config ${BUILD_CONFIG} --parallel
+    "${SCRIPT_DIR}" && cmake --build . --config ${BUILD_CONFIG} --parallel ${ANDROID_BUILD_JOBS:+"${ANDROID_BUILD_JOBS}"}
 popd
 
 JAVA_ROOT="${SCRIPT_DIR}/java"

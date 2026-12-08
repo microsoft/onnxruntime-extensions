@@ -13,6 +13,8 @@
 #include "shared/api/image_processor.h"
 #include "shared/api/image_transforms_gemma4.hpp"
 #include "shared/api/image_transforms.hpp"
+#include "shared/api/image_transforms_phi_3.hpp"
+#include "shared/api/image_transforms_phi_4.hpp"
 
 using namespace ort_extensions;
 
@@ -990,5 +992,308 @@ TEST(ProcessorTest, TestPixtralImageProcessingMultiImage) {
         }
       }
     }
+  }
+}
+
+namespace {
+struct ScopedImagingAllocHook {
+  static inline int active_count = 0;
+  static inline int fail_after = -1;
+  static int Callback(int event) {
+    if (event == 0) {
+      if (fail_after >= 0) {
+        if (fail_after == 0) {
+          fail_after = -1;
+          return 0;
+        }
+        --fail_after;
+      }
+      return 1;
+    }
+    active_count += event;
+    return 1;
+  }
+  ScopedImagingAllocHook() {
+    active_count = 0;
+    fail_after = -1;
+    ImagingSetTestAllocHook(&Callback);
+  }
+  ~ScopedImagingAllocHook() {
+    ImagingSetTestAllocHook(nullptr);
+    fail_after = -1;
+  }
+};
+}  // namespace
+
+TEST(ProcessorTest, ImageTransformsHandleFailedImagingAllocationsAndInvalidShapes) {
+  // xsize == INT_MAX / 4 exceeds ImagingNewPrologueSubtype's (INT_MAX / 4) - 1 linesize cap,
+  // deterministically making ImagingNew return nullptr without allocating large buffers.
+  const int64_t kUnallocatableWidth = static_cast<int64_t>((std::numeric_limits<int>::max)() / 4);
+  const int64_t kOverIntMax = static_cast<int64_t>((std::numeric_limits<int>::max)()) + 1;
+  uint8_t dummy_u8[12]{};
+  float dummy_f32[12]{};
+
+  // 1. Resize::Compute
+  {
+    Resize resize;
+    ASSERT_TRUE(resize.Init(AttrDict{{"height", int64_t{16}}, {"width", int64_t{16}}}).IsOk());
+
+    ortc::Tensor<uint8_t> oom_in({1, kUnallocatableWidth, 3}, dummy_u8);
+    ortc::Tensor<uint8_t> out(&CppAllocator::Instance());
+    EXPECT_EQ(resize.Compute(oom_in, out).Code(), kOrtxErrorOutOfMemory);
+
+    for (const auto& bad_shape : {std::vector<int64_t>{0, 4, 3},
+                                  std::vector<int64_t>{4, -1, 3},
+                                  std::vector<int64_t>{kOverIntMax, 1, 3}}) {
+      ortc::Tensor<uint8_t> bad_in(bad_shape, dummy_u8);
+      EXPECT_EQ(resize.Compute(bad_in, out).Code(), kOrtxErrorInvalidArgument);
+    }
+  }
+
+  // 2. phi3_hd_transform & padding helpers
+  {
+    ortc::Tensor<uint8_t> oom_in({1, kUnallocatableWidth, 3}, dummy_u8);
+    ortc::Tensor<float> pv(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> sizes(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> num_tokens(&CppAllocator::Instance());
+    EXPECT_EQ(phi3_hd_transform(oom_in, pv, sizes, num_tokens).Code(), kOrtxErrorOutOfMemory);
+
+    ortc::Tensor<uint8_t> bad_in({0, 4, 3}, dummy_u8);
+    EXPECT_EQ(phi3_hd_transform(bad_in, pv, sizes, num_tokens).Code(), kOrtxErrorInvalidArgument);
+
+    UniqueImaging small_h(ImagingNew("RGB", 1, 1));
+    ASSERT_NE(small_h, nullptr);
+    small_h->xsize = static_cast<int>(kUnallocatableWidth);
+    EXPECT_EQ(padding_336_h(std::move(small_h)), nullptr);
+  }
+
+  // 3. Phi4VisionDynamicPreprocess::Compute
+  {
+    Phi4VisionDynamicPreprocess dyn_pre;
+    ortc::Tensor<uint8_t> oom_in({1, kUnallocatableWidth, 3}, dummy_u8);
+    ortc::Tensor<uint8_t> resized(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> mask(&CppAllocator::Instance());
+    EXPECT_EQ(dyn_pre.Compute(oom_in, resized, mask).Code(), kOrtxErrorOutOfMemory);
+
+    ortc::Tensor<uint8_t> bad_in({kOverIntMax, 1, 3}, dummy_u8);
+    EXPECT_EQ(dyn_pre.Compute(bad_in, resized, mask).Code(), kOrtxErrorInvalidArgument);
+  }
+
+  // 4. Phi4VisionProcessor::Compute
+  {
+    Phi4VisionProcessor proc;
+    ortc::Tensor<float> oom_hd({1, kUnallocatableWidth, 3}, dummy_f32);
+    ortc::Tensor<int64_t> mask_in({32, 32}, reinterpret_cast<int64_t*>(dummy_u8));
+    ortc::Tensor<float> embeds(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> sizes(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> ret_mask(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> num_tokens(&CppAllocator::Instance());
+    EXPECT_EQ(proc.Compute(oom_hd, mask_in, embeds, sizes, ret_mask, num_tokens).Code(), kOrtxErrorOutOfMemory);
+
+    ortc::Tensor<float> rank2_hd({4, 3}, dummy_f32);
+    EXPECT_EQ(proc.Compute(rank2_hd, mask_in, embeds, sizes, ret_mask, num_tokens).Code(), kOrtxErrorInvalidArgument);
+  }
+
+  // 5. Exhaustive later-stage allocation failure injection: step fail_after = 0, 1, 2, ... across every
+  // intermediate ImagingNew / ImagingResample / ImagingCopy / padding / per-channel allocation until
+  // completion, verifying that RAII UniqueImaging releases all previously allocated buffers on failure.
+  ScopedImagingAllocHook hook_guard;
+
+  auto verify_all_failure_points_release_images = [](const char* label, int min_failures, auto&& run_transform) {
+    SCOPED_TRACE(label);
+    const int baseline_active = ScopedImagingAllocHook::active_count;
+    int failed_steps = 0;
+    bool eventually_succeeded = false;
+    for (int fail_after = 0; fail_after < 64; ++fail_after) {
+      ScopedImagingAllocHook::fail_after = fail_after;
+      OrtxStatus st = run_transform();
+      ScopedImagingAllocHook::fail_after = -1;
+      EXPECT_EQ(ScopedImagingAllocHook::active_count, baseline_active) << "fail_after=" << fail_after;
+      if (st.IsOk()) {
+        eventually_succeeded = true;
+        break;
+      }
+      ++failed_steps;
+    }
+    EXPECT_TRUE(eventually_succeeded);
+    EXPECT_GE(failed_steps, min_failures);
+  };
+
+  // Non-multiple-of-336/448 dimensions (20x30) ensure padding_336_h/w and Phi-4 padding allocations run.
+  std::vector<uint8_t> valid_rgb(20 * 30 * 3, 128);
+  verify_all_failure_points_release_images("Resize", 3, [&]() {
+    Resize resize;
+    EXPECT_TRUE(resize.Init(AttrDict{{"height", int64_t{16}}, {"width", int64_t{24}}}).IsOk());
+    ortc::Tensor<uint8_t> in({20, 30, 3}, valid_rgb.data());
+    ortc::Tensor<uint8_t> out(&CppAllocator::Instance());
+    return resize.Compute(in, out);
+  });
+
+  // Same-size resize exercises ImagingResampleInner's no-op ImagingCopy allocation path.
+  verify_all_failure_points_release_images("Resize_same_size_ImagingCopy", 2, [&]() {
+    Resize resize;
+    EXPECT_TRUE(resize.Init(AttrDict{{"height", int64_t{20}}, {"width", int64_t{30}}}).IsOk());
+    ortc::Tensor<uint8_t> in({20, 30, 3}, valid_rgb.data());
+    ortc::Tensor<uint8_t> out(&CppAllocator::Instance());
+    return resize.Compute(in, out);
+  });
+
+  verify_all_failure_points_release_images("phi3_hd_transform_landscape", 5, [&]() {
+    ortc::Tensor<uint8_t> in({20, 30, 3}, valid_rgb.data());
+    ortc::Tensor<float> pv(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> sizes(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> num_tokens(&CppAllocator::Instance());
+    return phi3_hd_transform(in, pv, sizes, num_tokens);
+  });
+
+  verify_all_failure_points_release_images("phi3_hd_transform_portrait", 5, [&]() {
+    ortc::Tensor<uint8_t> in({30, 20, 3}, valid_rgb.data());
+    ortc::Tensor<float> pv(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> sizes(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> num_tokens(&CppAllocator::Instance());
+    return phi3_hd_transform(in, pv, sizes, num_tokens);
+  });
+
+  verify_all_failure_points_release_images("Phi4VisionDynamicPreprocess", 3, [&]() {
+    Phi4VisionDynamicPreprocess dyn_pre;
+    // 100x300 triggers non-zero padding_height in DynamicPreprocess after ImagingResample succeeds.
+    std::vector<uint8_t> wide_rgb(100 * 300 * 3, 128);
+    ortc::Tensor<uint8_t> in({100, 300, 3}, wide_rgb.data());
+    ortc::Tensor<uint8_t> resized(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> mask(&CppAllocator::Instance());
+    return dyn_pre.Compute(in, resized, mask);
+  });
+
+  verify_all_failure_points_release_images("Phi4VisionProcessor_multipass", 9, [&]() {
+    Phi4VisionProcessor proc;
+    std::vector<float> hd_f32(896 * 896 * 3, 0.5f);
+    std::vector<int64_t> mask_i64(64 * 64, 1);
+    ortc::Tensor<float> hd({896, 896, 3}, hd_f32.data());
+    ortc::Tensor<int64_t> mask_in({64, 64}, mask_i64.data());
+    ortc::Tensor<float> embeds(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> sizes(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> ret_mask(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> num_tokens(&CppAllocator::Instance());
+    return proc.Compute(hd, mask_in, embeds, sizes, ret_mask, num_tokens);
+  });
+
+  verify_all_failure_points_release_images("Phi4VisionProcessor_same_size_ImagingCopy", 6, [&]() {
+    Phi4VisionProcessor proc;
+    std::vector<float> hd_f32(448 * 448 * 3, 0.5f);
+    std::vector<int64_t> mask_i64(32 * 32, 1);
+    ortc::Tensor<float> hd({448, 448, 3}, hd_f32.data());
+    ortc::Tensor<int64_t> mask_in({32, 32}, mask_i64.data());
+    ortc::Tensor<float> embeds(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> sizes(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> ret_mask(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> num_tokens(&CppAllocator::Instance());
+    return proc.Compute(hd, mask_in, embeds, sizes, ret_mask, num_tokens);
+  });
+}
+
+
+TEST(ProcessorTest, TestPadToSquare) {
+  // Runs a processor config on one image and holds its first output, [1, H, W, C] float.
+  auto run = [](const char* config, OrtxRawImages* raw_images, OrtxObjectPtr<OrtxTensorResult>& result,
+                OrtxObjectPtr<OrtxTensor>& tensor) {
+    OrtxObjectPtr<OrtxProcessor> processor;
+    ASSERT_EQ(OrtxCreateProcessor(processor.ToBeAssigned(), config), kOrtxOK) << OrtxGetLastErrorMessage();
+    ASSERT_EQ(OrtxImagePreProcess(processor.get(), raw_images, result.ToBeAssigned()), kOrtxOK)
+        << OrtxGetLastErrorMessage();
+    ASSERT_EQ(OrtxTensorResultGetAt(result.get(), 0, tensor.ToBeAssigned()), kOrtxOK);
+  };
+
+  struct Case {
+    const char* image_path;
+    const char* config;
+    std::vector<float> fill;
+    int64_t top, bottom, left, right;  // expected border widths
+  };
+  // exceltable.png is 487x206 (wide), passport.png is 600x805 (tall), standard_s.jpg is 1344x1344 (square).
+  // Both odd differences put the extra border row or column at the bottom or on the right.
+  const Case cases[] = {
+      {"data/processor/exceltable.png", "data/processor/pad_to_square.json", {255, 0, 128}, 140, 141, 0, 0},
+      {"data/processor/passport.png", "data/processor/pad_to_square.json", {255, 0, 128}, 0, 0, 102, 103},
+      {"data/processor/standard_s.jpg", "data/processor/pad_to_square.json", {255, 0, 128}, 0, 0, 0, 0},
+      {"data/processor/passport.png", "data/processor/pad_to_square_scalar_fill.json", {64, 64, 64}, 0, 0, 102, 103},
+  };
+  for (const auto& test_case : cases) {
+    const char* paths[] = {test_case.image_path};
+    OrtxObjectPtr<OrtxRawImages> raw_images{};
+    ASSERT_EQ(OrtxLoadImages(raw_images.ToBeAssigned(), paths, 1, nullptr), kOrtxOK);
+
+    OrtxObjectPtr<OrtxTensorResult> decoded_result, padded_result;
+    OrtxObjectPtr<OrtxTensor> decoded_tensor, padded_tensor;
+    run("data/processor/decode_only.json", raw_images.get(), decoded_result, decoded_tensor);
+    run(test_case.config, raw_images.get(), padded_result, padded_tensor);
+
+    const float *decoded{}, *padded{};
+    const int64_t *decoded_shape{}, *padded_shape{};
+    size_t decoded_dims{}, padded_dims{};
+    ASSERT_EQ(OrtxGetTensorData(decoded_tensor.get(), reinterpret_cast<const void**>(&decoded), &decoded_shape,
+                                &decoded_dims),
+              kOrtxOK);
+    ASSERT_EQ(
+        OrtxGetTensorData(padded_tensor.get(), reinterpret_cast<const void**>(&padded), &padded_shape, &padded_dims),
+        kOrtxOK);
+    ASSERT_EQ(decoded_dims, 4);  // [1, H, W, C]
+    ASSERT_EQ(padded_dims, 4);
+
+    const int64_t h = decoded_shape[1], w = decoded_shape[2], c = decoded_shape[3];
+    const int64_t side = std::max(h, w);
+    ASSERT_EQ(c, static_cast<int64_t>(test_case.fill.size()));
+    ASSERT_EQ(padded_shape[1], side);
+    ASSERT_EQ(padded_shape[2], side);
+    ASSERT_EQ(padded_shape[3], c);
+
+    const int64_t top = (side - h) / 2, left = (side - w) / 2;
+    ASSERT_EQ(top, test_case.top);
+    ASSERT_EQ(side - h - top, test_case.bottom);
+    ASSERT_EQ(left, test_case.left);
+    ASSERT_EQ(side - w - left, test_case.right);
+
+    auto pixel = [&](const float* data, int64_t width, int64_t y, int64_t x, int64_t k) {
+      return data[(y * width + x) * c + k];
+    };
+    if (left > 0) {
+      // The last left border column, both image edges, the first right border column and the extra one.
+      for (int64_t y = 0; y < side; ++y) {
+        for (int64_t k = 0; k < c; ++k) {
+          ASSERT_EQ(pixel(padded, side, y, 0, k), test_case.fill[k]) << "y=" << y;
+          ASSERT_EQ(pixel(padded, side, y, left - 1, k), test_case.fill[k]) << "y=" << y;
+          ASSERT_EQ(pixel(padded, side, y, left, k), pixel(decoded, w, y, 0, k)) << "y=" << y;
+          ASSERT_EQ(pixel(padded, side, y, left + w - 1, k), pixel(decoded, w, y, w - 1, k)) << "y=" << y;
+          ASSERT_EQ(pixel(padded, side, y, left + w, k), test_case.fill[k]) << "y=" << y;
+          ASSERT_EQ(pixel(padded, side, y, side - 1, k), test_case.fill[k]) << "y=" << y;
+        }
+      }
+    }
+
+    for (int64_t y = 0; y < side; ++y) {
+      for (int64_t x = 0; x < side; ++x) {
+        const bool inside = y >= top && y < top + h && x >= left && x < left + w;
+        for (int64_t k = 0; k < c; ++k) {
+          const float expected = inside ? decoded[((y - top) * w + (x - left)) * c + k] : test_case.fill[k];
+          ASSERT_EQ(padded[(y * side + x) * c + k], expected)
+              << test_case.image_path << " " << test_case.config << " y=" << y << " x=" << x << " c=" << k;
+        }
+      }
+    }
+  }
+
+  OrtxObjectPtr<OrtxProcessor> processor;
+  ASSERT_NE(OrtxCreateProcessor(processor.ToBeAssigned(), "data/processor/pad_to_square_invalid_fill.json"), kOrtxOK);
+  EXPECT_NE(std::string(OrtxGetLastErrorMessage()).find("fill values must be in [0, 255]"), std::string::npos)
+      << OrtxGetLastErrorMessage();
+
+  // Every fill value is checked as written: one that starts with an integer must not have later values
+  // truncated into range, and a non-number in it must be rejected rather than throw.
+  for (const char* fill :
+       {"[0, -0.5, 255.9]", "[0, 128.5, 0]", "[0.0, 128, 300]", "[1.5, 2, 3]", "[0, true, 0]", "[0, \"0\", 0]"}) {
+    const std::string config =
+        std::string(R"({"processor": {"name": "pad_to_square_invalid_fill", "transforms": [{"operation": )"
+                    R"({"name": "pad_to_square", "type": "PadToSquare", "attrs": {"fill": )") +
+        fill + "}}}]}}";
+    EXPECT_NE(OrtxCreateProcessor(processor.ToBeAssigned(), config.c_str()), kOrtxOK) << fill;
   }
 }

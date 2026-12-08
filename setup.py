@@ -87,7 +87,7 @@ setup(
     ext_modules=ext_modules,
     cmdclass=_cmds.ortx_cmdclass,
     include_package_data=True,
-    install_requires=[],
+    install_requires=["packaging"],
     classifiers=[
         "Development Status :: 4 - Beta",
         "Environment :: Console",

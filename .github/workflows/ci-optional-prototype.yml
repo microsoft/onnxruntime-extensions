@@ -1,0 +1,141 @@
+name: Extensions optional CI (prototype)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, 'rel-*']
+    paths:
+      - .github/workflows/ci-optional-prototype.yml
+      - .github/actions/setup-android-ci/**
+      - .github/actions/setup-ort-ci/**
+      - CMakeLists.txt
+      - build.android
+      - version.txt
+      - base/**
+      - cmake/**
+      - include/**
+      - java/**
+      - operators/**
+      - prebuild/**
+      - shared/**
+      - test/**
+      - tools/**
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  android-emulator:
+    name: Android emulator ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Java, C++]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-android-ci
+        with:
+          python-version: '3.9'
+      - name: Build the Android AAR
+        if: matrix.suite == 'Java'
+        env:
+          ANDROID_BUILD_JOBS: '4'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-32"
+          _BUILD_CFG="x86_64 $RUNNER_TEMP/android_aar" ./build.android
+          version=$(cat version.txt)
+          aar="$RUNNER_TEMP/android_aar/aar_out/com/microsoft/onnxruntime/onnxruntime-extensions-android/$version/onnxruntime-extensions-android-$version.aar"
+          test -s "$aar"
+          echo "ORT_EXTENSIONS_AAR_PATH=$aar" >> "$GITHUB_ENV"
+      - name: Build Android C++ tests
+        if: matrix.suite == 'C++'
+        run: |
+          python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 \
+            --enable_cxx_tests --update --build --parallel 4
+      - name: Run tests on the API 31 x86-64 emulator
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          if [[ ! -c /dev/kvm ]]; then
+            echo "::error::The Android emulator requires an x86-64 runner with KVM"
+            exit 1
+          fi
+          sudo chown "$(id -u)" /dev/kvm
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+
+          image="system-images;android-31;default;x86_64"
+          avd=ort_android
+          sdk_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$sdk_tools/sdkmanager" --install emulator platform-tools "$image"
+          "$sdk_tools/avdmanager" create avd --name "$avd" --package "$image" \
+            --path "$ANDROID_AVD_HOME/$avd.avd" <<< "no"
+          if ! "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$avd"; then
+            echo "::error::Emulator could not find $avd in $ANDROID_AVD_HOME"
+            exit 1
+          fi
+
+          adb="$ANDROID_HOME/platform-tools/adb"
+          trap '"$adb" emu kill || echo "::warning::Could not stop the Android emulator via adb"' EXIT
+          timeout 25m python tools/android/run_android_emulator.py --android-sdk-root "$ANDROID_HOME" \
+            --start --avd-name "$avd" --emulator-pid-file "$RUNNER_TEMP/emulator.pid" \
+            --emulator-extra-args="-partition-size 2047 -gpu software"
+          abi=$("$adb" shell getprop ro.product.cpu.abilist | tr -d '\r')
+          if [[ "${abi%%,*}" != x86_64 ]]; then
+            echo "::error::Expected x86_64 as the emulator's preferred ABI, got: $abi"
+            exit 1
+          fi
+
+          if [[ "$TEST_SUITE" == 'Java' ]]; then
+            cp -R java/src/test/android "$RUNNER_TEMP/android_test"
+            cd "$RUNNER_TEMP/android_test" || exit 1
+            ./gradlew connectedDebugAndroidTest --no-daemon "-DortExtensionsAarLocalPath=$ORT_EXTENSIONS_AAR_PATH"
+          else
+            python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 --enable_cxx_tests --test
+          fi
+
+  # Temporarily disabled: the public ORT nightly job is not ready to run reliably.
+  # ort-nightly-cpu:
+  #   name: Windows CPU / ORT nightly
+  #   runs-on: windows-2022
+  #   timeout-minutes: 60
+  #   steps:
+  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #       with:
+  #         persist-credentials: false
+  #     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+  #       with:
+  #         python-version: '3.12'
+  #         architecture: x64
+  #     - uses: ./.github/actions/setup-ort-ci
+  #     - name: Create an isolated Python environment
+  #       shell: pwsh
+  #       run: |
+  #         python -m venv "$env:RUNNER_TEMP\ort-nightly-venv"
+  #         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  #         "$env:RUNNER_TEMP\ort-nightly-venv\Scripts" >> $env:GITHUB_PATH
+  #     - name: Build and install against public ORT nightly
+  #       shell: pwsh
+  #       run: |
+  #         $PSNativeCommandUseErrorActionPreference = $true
+  #         python -m pip install --upgrade setuptools pip
+  #         python -m pip install 'numpy < 2.0.0' 'humanfriendly>=10' coloredlogs flatbuffers packaging protobuf sympy
+  #         python -m pip install -v -e . --config-settings "ortx-user-option=ort_pkg_dir=$env:ORT_PACKAGE_DIR"
+  #         $requirements = Join-Path $env:RUNNER_TEMP requirements-ort-nightly.txt
+  #         Get-Content requirements-dev.txt | Where-Object { $_ -notmatch '^onnxruntime\s' } | Set-Content $requirements
+  #         python -m pip install -r $requirements
+  #         python -m pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+  #         python -m pip install --pre --no-deps --force-reinstall --index-url https://pkgs.dev.azure.com/aiinfra/PublicPackages/_packaging/ORT-Nightly/pypi/simple/ onnxruntime
+  #         python -c "import onnxruntime; v = onnxruntime.__version__; print(v); assert '.dev' in v, v"
+  #     - name: Run Python tests
+  #       working-directory: test
+  #       run: python -m pytest . --verbose

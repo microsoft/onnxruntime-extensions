@@ -1,7 +1,6 @@
 package ai.onnxruntime.extensions.apptest;
 
 import android.content.Context;
-import android.util.Log;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
@@ -78,7 +77,7 @@ public class BertTokenizerTest {
             assertArrayEquals(tokenIds, expected);
 
         } catch(Exception e1) {
-            Log.i("Failed", e1.getMessage());
+            throw new AssertionError("BERT tokenizer inference failed", e1);
         }
     }
 }
