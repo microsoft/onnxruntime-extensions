@@ -1,0 +1,388 @@
+name: Extensions CI (prototype)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run-ios:
+        description: Include the iOS job (requires the legacy ORT pod archives).
+        type: boolean
+        default: false
+  push:
+    branches: [main, 'rel-*']
+    paths-ignore:
+      - docs/**
+      - README.md
+      - tutorials/**
+  pull_request:
+    branches: [main, 'rel-*']
+    paths-ignore:
+      - docs/**
+      - README.md
+      - tutorials/**
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CPU_NUMBER: '4'
+  TORCH_PACKAGES: 'torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1'
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }} Python ${{ matrix.python }} / ORT ${{ matrix.ort }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
+        python: ['3.12']
+        include:
+          - python: '3.12'
+            ort: '1.19.2'
+    env:
+      ORT_VERSION: ${{ matrix.ort }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - uses: ./.github/actions/setup-ort-ci
+        with:
+          version: ${{ runner.os == 'macOS' && '1.19.2' || matrix.ort }}
+      - name: Select Xcode
+        if: runner.os == 'macOS'
+        run: |
+          developer_dir=/Applications/Xcode_16.2.app/Contents/Developer
+          test -d "$developer_dir"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+      - name: Build and test C++ against released Linux ORT
+        if: runner.os == 'Linux'
+        run: |
+          ./build.sh -DOCOS_ENABLE_CTEST=ON -DOCOS_ONNXRUNTIME_VERSION="$ORT_VERSION" \
+            -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
+          ctest --test-dir out/Linux/RelWithDebInfo -C RelWithDebInfo --output-on-failure
+      - name: Install Python requirements
+        run: python -m pip install -r requirements-dev.txt "onnxruntime==$ORT_VERSION"
+      - name: Build and install Extensions
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            python -m pip install -e . --config-settings "ortx-user-option=ort_pkg_dir=$ORT_PACKAGE_DIR"
+          else
+            python -m pip install -v . --config-settings "ortx-user-option=ort_pkg_dir=$ORT_PACKAGE_DIR"
+          fi
+      - name: Install PyTorch
+        run: |
+          read -r -a packages <<< "$TORCH_PACKAGES"
+          case "$RUNNER_OS" in
+            Linux)
+              python -m pip install "${packages[@]}" --index-url https://download.pytorch.org/whl/cpu
+              ;;
+            macOS)
+              python -m pip install torch==2.2.2 torchvision==0.17.2 torchaudio==2.2.2
+              ;;
+            Windows)
+              python -m pip install "${packages[@]}"
+              ;;
+          esac
+      - name: Run Python tests
+        working-directory: test
+        run: python -m pytest . --verbose
+      - name: Run Linux performance benchmark
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        continue-on-error: true
+        working-directory: test
+        run: python test_performance.py --iterations 10 --warmup 3
+      - name: Upload benchmark results
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-results-linux
+          path: test/benchmark_results.json
+
+  python-debug:
+    name: ${{ matrix.os }} Python debug callbacks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    env:
+      OCOS_NO_OPENCV: '1'
+      OCOS_SCB_DEBUG: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: ./.github/actions/setup-ort-ci
+      - name: Build and install Extensions
+        run: |
+          python -m pip install 'numpy < 2.0.0'
+          python -m pip install -v -e . --config-settings "ortx-user-option=ort_pkg_dir=$ORT_PACKAGE_DIR"
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+          read -r -a packages <<< "$TORCH_PACKAGES"
+          python -m pip install "${packages[@]}" --index-url https://download.pytorch.org/whl/cpu
+      - name: Run Python tests without OpenCV
+        working-directory: test
+        run: python -m pytest --ignore=test_cv2.py --ignore=test_tools_add_pre_post_processing_to_model.py . --verbose
+
+  native-compat:
+    name: ${{ matrix.os }} C++ / ORT ${{ matrix.ort }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-2022]
+        ort: ['1.15.1', '1.16.3', '1.17.1', '1.18.1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: ./.github/actions/setup-ort-ci
+        with:
+          version: ${{ matrix.ort }}
+          macos-arch: x86_64
+      - name: Build and test against released macOS ORT
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+        run: |
+          brew install libomp
+          ./build.sh -DOCOS_ENABLE_CTEST=ON -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
+          ctest --test-dir out/Darwin/RelWithDebInfo -C RelWithDebInfo --output-on-failure
+      - name: Build and test against released Windows ORT
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call .\build.bat -DOCOS_ENABLE_CTEST=ON -DOCOS_ENABLE_C_API=ON "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
+          ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
+
+  linux-variants:
+    name: Linux ${{ matrix.build }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [exception-propagation, selected-ops]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ort-ci
+        with:
+          version: ${{ matrix.build == 'exception-propagation' && '1.14.0' || '1.19.2' }}
+      - name: Build and test with exception propagation disabled
+        if: matrix.build == 'exception-propagation'
+        run: |
+          ./build_lib.sh --enable_cxx_tests --onnxruntime_version 1.14.0 --config RelWithDebInfo --parallel "$CPU_NUMBER" \
+            --cmake_extra_defines \
+              "ONNXRUNTIME_PKG_DIR=$ORT_PACKAGE_DIR" \
+              _OCOS_PREVENT_EXCEPTION_PROPAGATION_OVERRIDE=ON OCOS_ENABLE_CPP_EXCEPTIONS=OFF \
+              'CMAKE_CXX_FLAGS=-fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables'
+          grep -q '^_OCOS_PREVENT_EXCEPTION_PROPAGATION.*ON$' build/Linux/RelWithDebInfo/CMakeCache.txt
+      - name: Build with only the BERT tokenizer selected
+        if: matrix.build == 'selected-ops'
+        run: |
+          echo 'set (OCOS_ENABLE_BERT_TOKENIZER ON CACHE BOOL "" FORCE)' > cmake/_selectedoplist.cmake
+          ./build.sh -DOCOS_ENABLE_CPP_EXCEPTIONS=OFF -DOCOS_ENABLE_SELECTED_OPLIST=ON -DOCOS_ENABLE_CTEST=OFF \
+            -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
+
+  native-configs:
+    name: ${{ matrix.os }} ${{ matrix.build }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            build: C API and tokenizer-only
+          - os: macos-15-intel
+            build: C API
+          - os: windows-2022
+            build: C API
+          - os: windows-2022
+            build: static CRT
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ort-ci
+      - name: Build and test the C API on Unix
+        if: runner.os != 'Windows'
+        run: |
+          ./build.sh -DOCOS_ENABLE_C_API=ON -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
+          ctest --test-dir "out/$(uname -s)/RelWithDebInfo" -C RelWithDebInfo --output-on-failure
+      - name: Build and test the tokenizer-only API
+        if: runner.os == 'Linux'
+        run: |
+          ./build.sh -DOCOS_BUILD_PRESET=token_api_only -DOCOS_BUILD_SHARED_LIB=OFF \
+            -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
+          ctest --test-dir out/Linux/RelWithDebInfo -C RelWithDebInfo --output-on-failure
+      - name: Build and test the C API on Windows
+        if: runner.os == 'Windows' && matrix.build == 'C API'
+        shell: cmd
+        run: |
+          call .\build.bat -DOCOS_ENABLE_C_API=ON "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
+          ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
+      - name: Build and test with the static Visual C++ runtime
+        if: matrix.build == 'static CRT'
+        shell: cmd
+        run: |
+          call .\build.bat -DOCOS_ENABLE_CTEST=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
+          ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
+
+  wasm:
+    name: WebAssembly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ort-ci
+      - name: Set up Emscripten 4.0.3
+        run: |
+          git clone --depth 1 --branch 4.0.3 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.3
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.3
+      - name: Build WebAssembly executable and static library
+        run: |
+          for static in OFF ON; do
+            ./build.sh \
+              -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake" \
+              -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR" \
+              -DOCOS_ENABLE_STATIC_LIB="$static" -DOCOS_ENABLE_SPM_TOKENIZER=ON \
+              -DOCOS_BUILD_PYTHON=OFF -DOCOS_ENABLE_VISION=OFF -DOCOS_ENABLE_CTEST=OFF -DOCOS_ENABLE_C_API=ON
+          done
+
+  android:
+    name: Android ${{ matrix.build }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            build: AAR
+            timeout: 120
+          - os: macos-15-intel
+            build: C++ tests (build only)
+            timeout: 45
+          - os: macos-15-intel
+            build: C API shared library
+            timeout: 45
+          - os: ubuntu-24.04
+            build: arm64 16 KB alignment
+            timeout: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-android-ci
+      - name: Build Android AAR
+        if: matrix.build == 'AAR'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-32"
+          _BUILD_CFG="x86_64 $RUNNER_TEMP/android_aar" ./build.android
+          version=$(cat version.txt)
+          test -s "$RUNNER_TEMP/android_aar/aar_out/com/microsoft/onnxruntime/onnxruntime-extensions-android/$version/onnxruntime-extensions-android-$version.aar"
+      - name: Build Android C++ tests
+        if: matrix.build == 'C++ tests (build only)'
+        run: |
+          python tools/build.py --config RelWithDebInfo --android --android_abi x86_64 \
+            --enable_cxx_tests --update --build --parallel "$CPU_NUMBER"
+      - name: Verify the Android C API export and shared-library consumer
+        if: matrix.build == 'C API shared library'
+        run: |
+          python tools/build.py --build_dir "$RUNNER_TEMP/android_c_api" --config RelWithDebInfo \
+            --android --android_abi x86_64 --enable_cxx_tests --update --build --parallel "$CPU_NUMBER" \
+            --cmake_extra_defines OCOS_ENABLE_C_API=ON OCOS_BUILD_SHARED_LIB=ON
+          build_dir="$RUNNER_TEMP/android_c_api/RelWithDebInfo"
+          ndk_tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+          "$ndk_tools/llvm-nm" --dynamic --defined-only "$build_dir/lib/libortextensions.so" \
+            > "$build_dir/c_api_exports.txt"
+          grep -E '[[:space:]]T[[:space:]]OrtxTokenizeLiteral$' "$build_dir/c_api_exports.txt"
+          "$ndk_tools/llvm-readelf" --dynamic "$build_dir/bin/tokenizer_shared_api_test" \
+            > "$build_dir/shared_consumer_dynamic.txt"
+          grep -F 'Shared library: [libortextensions.so]' "$build_dir/shared_consumer_dynamic.txt"
+      - name: Verify the arm64 libraries support 16 KB pages
+        if: matrix.build == 'arm64 16 KB alignment'
+        run: |
+          python tools/build.py --android --android_abi arm64-v8a --android_api 27 --config Release \
+            --update --parallel "$CPU_NUMBER" --build
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          found=0
+          for lib in build/Android/Release/lib/{libortextensions,libonnxruntime_extensions4j_jni}.so; do
+            if [[ ! -f "$lib" ]]; then
+              continue
+            fi
+            found=1
+            headers=$("$readelf" -lW "$lib")
+            if ! awk '$1 == "LOAD" && $NF == "0x4000" { found = 1 } END { exit !found }' <<< "$headers"; then
+              echo "::error::$lib does not have a 16 KB aligned LOAD segment"
+              printf '%s\n' "$headers"
+              exit 1
+            fi
+          done
+          if (( ! found )); then
+            echo "::error::No Android shared libraries found to check"
+            exit 1
+          fi
+
+  ios:
+    name: iOS simulator
+    if: github.event_name == 'workflow_dispatch' && inputs.run-ios
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build the simulator XCFramework and assemble a local pod
+        run: |
+          xcodebuild -version
+          python -m pip install 'cmake<4.0.0'
+          python tools/ios/build_xcframework.py --output_dir "$RUNNER_TEMP/xcframework_out" \
+            --platform_arch iphonesimulator x86_64 --config RelWithDebInfo --ios_deployment_target 15.0 \
+            -- --enable_cxx_tests
+          version="$(cat version.txt)-dev+$GITHUB_RUN_ID.$(git rev-parse --short HEAD)"
+          python tools/ios/assemble_pod_package.py --staging-dir "$RUNNER_TEMP/pod_staging" \
+            --xcframework-output-dir "$RUNNER_TEMP/xcframework_out" --pod-version "$version"
+      - name: Install pods and run the usage app tests
+        run: |
+          info=$(python tools/ios/get_simulator_device_info.py --requested-runtime-version 18.2)
+          device=$(jq -er '.device_udid' <<< "$info")
+          xcrun simctl bootstatus "$device" -b
+          cd test/ios/OrtExtensionsUsage || exit 1
+          ORT_EXTENSIONS_LOCAL_POD_PATH="$RUNNER_TEMP/pod_staging" EXCLUDE_MACOS_TARGET=true pod install
+          xcrun xcodebuild -sdk iphonesimulator -configuration Debug -parallel-testing-enabled NO \
+            -workspace OrtExtensionsUsage.xcworkspace -scheme OrtExtensionsUsage \
+            -destination "platform=iOS Simulator,id=$device" test CODE_SIGNING_ALLOWED=NO

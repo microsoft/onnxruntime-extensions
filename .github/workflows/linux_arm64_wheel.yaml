@@ -1,15 +1,15 @@
 name: build wheel linux aarch64
 
 on:
-  pull_request_target:
-    types:
-      - closed
+  push:
     branches:
       - 'main'
 
+permissions:
+  contents: read
+
 jobs:
   cibuildwheel:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -17,6 +17,8 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
+      with:
+        persist-credentials: false
 
     - name: Setup Python
       uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c # v4.9.1
