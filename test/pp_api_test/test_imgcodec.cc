@@ -439,17 +439,21 @@ TEST(ImageDecoderTest, DisabledCodecsRejectEncodedImagesAndEncoding) {
 
   uint8_t pixels[3 * 4 * 3]{};
   for (const char* ext : {".png", ".jpg"}) {
-    ort_extensions::EncodeImage encoder;
-    std::unordered_map<std::string, std::variant<std::string>> attrs = {
-        {"file_extension", ext},
-        {"color_space", "rgb"},
-    };
-    ASSERT_TRUE(encoder.Init(attrs).IsOk());
-    ortc::Tensor<uint8_t> rgb_in({3, 4, 3}, pixels);
-    ortc::Tensor<uint8_t> encoded_out{&CppAllocator::Instance()};
-    const OrtxStatus enc_status = encoder.Compute(rgb_in, encoded_out);
-    EXPECT_EQ(enc_status.Code(), kOrtxErrorInvalidArgument);
-    EXPECT_NE(std::string(enc_status.Message()).find("OCOS_ENABLE_IMAGE_CODECS=OFF"), std::string::npos);
+    for (const char* clr : {"rgb", "bgr"}) {
+      ort_extensions::EncodeImage encoder;
+      std::unordered_map<std::string, std::variant<std::string>> attrs = {
+          {"file_extension", ext},
+          {"color_space", clr},
+      };
+      ASSERT_TRUE(encoder.Init(attrs).IsOk());
+      // Use max allowed dimensions (100 MP) with a small buffer to ensure codec-disabled
+      // Compute rejects immediately without allocating or converting pixel buffers.
+      ortc::Tensor<uint8_t> image_in({10000, 10000, 3}, pixels);
+      ortc::Tensor<uint8_t> encoded_out{&CppAllocator::Instance()};
+      const OrtxStatus enc_status = encoder.Compute(image_in, encoded_out);
+      EXPECT_EQ(enc_status.Code(), kOrtxErrorInvalidArgument);
+      EXPECT_NE(std::string(enc_status.Message()).find("OCOS_ENABLE_IMAGE_CODECS=OFF"), std::string::npos);
+    }
   }
 }
 
