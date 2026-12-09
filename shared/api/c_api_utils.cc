@@ -16,6 +16,10 @@ using namespace ort_extensions;
 thread_local std::string ReturnableStatus::last_error_message_;
 
 void ReturnableStatus::SetLastErrorMessage(const char* message) noexcept {
+  if (message == nullptr) {
+    last_error_message_.clear();
+    return;
+  }
   try {
     last_error_message_ = message;
   } catch (...) {

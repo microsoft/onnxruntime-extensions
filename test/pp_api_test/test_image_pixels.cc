@@ -152,6 +152,12 @@ TEST(ImagePixelsTest, BatchOrderAndWorkflowWithoutDecode) {
   EXPECT_EQ(result, nullptr);
 }
 
+TEST(ImagePixelsTest, MalformedProcessorTransformReturnsInvalidArgument) {
+  OrtxProcessor* processor = reinterpret_cast<OrtxProcessor*>(1);
+  EXPECT_EQ(OrtxCreateProcessor(&processor, R"({"processor":{"transforms":[0]}})"), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(processor, nullptr);
+}
+
 TEST(ImagePixelsTest, InvalidInputFailsWithoutImages) {
   const std::array<uint8_t, 4> pixel{1, 2, 3, 4};
   const void* data[] = {pixel.data()};

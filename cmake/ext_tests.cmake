@@ -117,10 +117,22 @@ function(add_test_target)
 
     set(destination_directory ${test_data_destination_root_directory}/${test_data_directory_filename})
 
-    add_custom_command(
-      TARGET ${ARG_TARGET} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${test_data_directory} ${destination_directory})
+    if(NOT IOS)
+      # Share one copy target per destination so parallel builds don't race on copy_directory.
+      string(MAKE_C_IDENTIFIER "${test_data_directory_filename}" _test_data_id)
+      set(_copy_data_target "copy_test_data_${_test_data_id}")
+      if(NOT TARGET ${_copy_data_target})
+        add_custom_target(${_copy_data_target}
+          COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${test_data_directory} ${destination_directory})
+      endif()
+      add_dependencies(${ARG_TARGET} ${_copy_data_target})
+    else()
+      add_custom_command(
+        TARGET ${ARG_TARGET} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${test_data_directory} ${destination_directory})
+    endif()
   endforeach()
 
 endfunction(add_test_target)
@@ -158,7 +170,8 @@ if (OCOS_ENABLE_C_API AND OCOS_BUILD_SHARED_LIB)
     # Replaces the global operator new to fail chosen allocations, so it gets its own executable.
     add_test_target(TARGET alloc_failure_test
       TEST_SOURCES "${TEST_SRC_DIR}/alloc_failure_test/test_image_pixels_alloc.cc"
-      LIBRARIES onnxruntime_extensions ${ocos_libraries})
+      LIBRARIES onnxruntime_extensions ${ocos_libraries}
+      TEST_DATA_DIRECTORIES ${TEST_SRC_DIR}/data)
     target_compile_definitions(alloc_failure_test PRIVATE ${OCOS_COMPILE_DEFINITIONS})
     target_include_directories(alloc_failure_test PRIVATE
       ${PROJECT_SOURCE_DIR}/
