@@ -162,5 +162,69 @@ class TestRaggedTensorToDenseValidation(unittest.TestCase):
         self.assertEqual(result[0].shape[0], 2)
 
 
+class TestStringRaggedTensorToDenseValidation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        node = helper.make_node(
+            "StringRaggedTensorToDense",
+            ["unused", "values", "offsets", "default_value"],
+            ["out"],
+            domain="ai.onnx.contrib",
+        )
+        inputs = [
+            helper.make_tensor_value_info("unused", onnx_proto.TensorProto.INT64, [0]),
+            helper.make_tensor_value_info("values", onnx_proto.TensorProto.STRING, [None]),
+            helper.make_tensor_value_info("offsets", onnx_proto.TensorProto.INT64, [None]),
+            helper.make_tensor_value_info("default_value", onnx_proto.TensorProto.STRING, None),
+        ]
+        output = helper.make_tensor_value_info("out", onnx_proto.TensorProto.STRING, [None, None])
+        model = make_onnx_model(helper.make_graph([node], "test_string_ragged", inputs, [output]))
+        so = _ort.SessionOptions()
+        so.register_custom_ops_library(_get_library_path())
+        cls.session = _ort.InferenceSession(model.SerializeToString(), so, providers=["CPUExecutionProvider"])
+
+    def _run(self, values, offsets, default_value=""):
+        return self.session.run(
+            None,
+            {
+                "unused": np.array([], dtype=np.int64),
+                "values": np.array(values, dtype=object),
+                "offsets": np.array(offsets, dtype=np.int64),
+                "default_value": np.array(default_value, dtype=object),
+            },
+        )[0]
+
+    def test_offset_count_uses_offsets_tensor(self):
+        for default_value in ("", [], [""] * 8):
+            with self.subTest(default_value=default_value):
+                result = self._run(["a", "b", "c"], [0, 2, 3], default_value)
+                np.testing.assert_array_equal(result, [["a", "b"], ["c", ""]])
+
+    def test_invalid_offsets(self):
+        for offsets, message in (
+            ([], "must not be empty"),
+            ([-1, 2], "out of valid range"),
+            ([0, -1, 3], "out of valid range"),
+            ([np.iinfo(np.int64).min, np.iinfo(np.int64).max], "out of valid range"),
+            ([0, 4], "out of valid range"),
+            ([0, 3, 1], "monotonic non-decreasing"),
+        ):
+            with self.subTest(offsets=offsets), self.assertRaisesRegex(
+                _ort.capi.onnxruntime_pybind11_state.InvalidArgument, message
+            ):
+                self._run(["a", "b", "c"], offsets)
+
+    def test_empty_rows_and_values(self):
+        result = self._run(["a", "b", "c"], [0, 2, 2, 3])
+        np.testing.assert_array_equal(result, [["a", "b"], ["", ""], ["c", ""]])
+        for offsets, shape in (([0], (0, 0)), ([0, 0, 0], (2, 0))):
+            with self.subTest(offsets=offsets):
+                self.assertEqual(self._run([], offsets).shape, shape)
+
+    def test_partial_values_range(self):
+        result = self._run(["unused", "a", "b", "unused"], [1, 3])
+        np.testing.assert_array_equal(result, [["a", "b"]])
+
+
 if __name__ == "__main__":
     unittest.main()
