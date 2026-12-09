@@ -609,11 +609,12 @@ endif()
 
 if(OCOS_ENABLE_VISION)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_VISION)
+  set(_VISION_CODEC_DEFINITIONS)
   if(OCOS_ENABLE_IMAGE_CODECS)
-    add_compile_definitions(OCOS_ENABLE_IMAGE_CODECS)
+    list(APPEND _VISION_CODEC_DEFINITIONS OCOS_ENABLE_IMAGE_CODECS)
     set(_DEFAULT_CODEC_ENABLE ON)
     if(OCOS_ENABLE_VENDOR_IMAGE_CODECS)
-      add_compile_definitions(OCOS_ENABLE_VENDOR_IMAGE_CODECS)
+      list(APPEND _VISION_CODEC_DEFINITIONS OCOS_ENABLE_VENDOR_IMAGE_CODECS)
       if(WIN32)
         # Use WIC on Windows. Nothing to be done
         set(_DEFAULT_CODEC_ENABLE OFF)
@@ -637,6 +638,14 @@ if(OCOS_ENABLE_VISION)
       target_link_libraries(ocos_operators PUBLIC ${PNG_LIBRARY} ${JPEG_LIBRARY})
     endif()
   endif()
+  file(GLOB _VISION_CODEC_SRCS
+    "${PROJECT_SOURCE_DIR}/operators/vision/*.cc"
+    "${PROJECT_SOURCE_DIR}/shared/api/image_processor.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/*image*.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/*imgcodec*.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/test_processor.cc"
+    "${PROJECT_SOURCE_DIR}/test/shared_test/test_ortops_vision.cc")
+  set_source_files_properties(${_VISION_CODEC_SRCS} PROPERTIES COMPILE_DEFINITIONS "${_VISION_CODEC_DEFINITIONS}")
 endif()
 
 if (OCOS_ENABLE_C_API)
