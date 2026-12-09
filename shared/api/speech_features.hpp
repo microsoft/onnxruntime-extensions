@@ -69,7 +69,13 @@ class SpeechFeatures {
     const float preemphasis = 0.97f;
     // # Spec 1: SpeechLib cut remaining sample insufficient for a hop
     // n_batch = (wav.shape[0] - win_length) // hop_length + 1
+    if (pcm.Shape().size() < 2 || frame_length_ <= 0 || hop_length_ <= 0) {
+      return {kOrtxErrorInvalidArgument, "[SpeechLibSTFTNorm]: invalid input shape or STFT parameters."};
+    }
     auto pcm_length = pcm.Shape()[1];
+    if (pcm_length < frame_length_) {
+      return {kOrtxErrorInvalidArgument, "[SpeechLibSTFTNorm]: input audio is shorter than one frame."};
+    }
     auto n_batch = (pcm_length - frame_length_) / hop_length_ + 1;
     auto pcm_data = pcm.Data();
     dlib::matrix<float> dm_x = dlib::mat(pcm_data, 1, pcm_length);
