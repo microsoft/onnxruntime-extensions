@@ -222,6 +222,8 @@ jobs:
           - os: windows-2022
             build: C API
           - os: windows-2022
+            build: C API (no image codecs)
+          - os: windows-2022
             build: static CRT
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,6 +246,12 @@ jobs:
         shell: cmd
         run: |
           call .\build.bat -DOCOS_ENABLE_C_API=ON "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
+          ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
+      - name: Build and test the C API without image codecs on Windows
+        if: matrix.build == 'C API (no image codecs)'
+        shell: cmd
+        run: |
+          call .\build.bat -DOCOS_ENABLE_C_API=ON -DOCOS_ENABLE_IMAGE_CODECS=OFF "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
           ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
       - name: Build and test with the static Visual C++ runtime
         if: matrix.build == 'static CRT'
