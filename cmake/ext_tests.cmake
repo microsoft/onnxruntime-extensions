@@ -16,25 +16,6 @@ set(TEST_SRC_DIR ${PROJECT_SOURCE_DIR}/test)
 message(STATUS "Fetch googletest")
 include(googletest)
 
-if(OCOS_ENABLE_ENGLISH_G2P)
-  add_executable(english_g2p_test "${TEST_SRC_DIR}/g2p_english/test_english_g2p.cc")
-  target_include_directories(english_g2p_test PRIVATE
-    "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english"
-    "${nlohmann_json_SOURCE_DIR}/include" "${ONNXRUNTIME_INCLUDE_DIR}")
-  target_compile_definitions(english_g2p_test PRIVATE PCRE2_STATIC)
-  target_link_libraries(english_g2p_test PRIVATE ortx_english_g2p gtest_main pcre2-8-static utf8proc)
-  if(MSVC)
-    target_compile_options(english_g2p_test PRIVATE /utf-8)
-  endif()
-  if(WIN32)
-    add_custom_command(TARGET english_g2p_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${ONNXRUNTIME_LIB_DIR}/onnxruntime.dll" "$<TARGET_FILE_DIR:english_g2p_test>")
-  endif()
-  add_test(NAME english_g2p_test COMMAND english_g2p_test)
-  set_tests_properties(english_g2p_test PROPERTIES
-    ENVIRONMENT "ORTX_ENGLISH_G2P_TEST_DATA=${ORTX_ENGLISH_G2P_TEST_DATA}")
-endif()
-
 if(IOS)
   find_package(XCTest REQUIRED)
 
@@ -195,6 +176,34 @@ if (NOT ONNXRUNTIME_LIB_DIR)
 else()
   SET(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
   find_library(ONNXRUNTIME onnxruntime HINTS "${ONNXRUNTIME_LIB_DIR}")
+endif()
+
+if(OCOS_ENABLE_ENGLISH_G2P)
+  block()
+    if(TARGET onnxruntime)
+      set(g2p_test_runtime onnxruntime)
+    elseif(ONNXRUNTIME)
+      set(g2p_test_runtime ${ONNXRUNTIME})
+    else()
+      message(FATAL_ERROR "English G2P inference tests require ONNXRUNTIME_LIB_DIR or the onnxruntime target.")
+    endif()
+    add_test_target(TARGET g2p_english_test
+      TEST_SOURCES "${TEST_SRC_DIR}/g2p_english/test_english_g2p.cc"
+      LIBRARIES ortcustomops ${g2p_test_runtime} pcre2-8-static utf8proc
+      TEST_DATA_DIRECTORIES ${TEST_SRC_DIR}/data)
+    target_include_directories(g2p_english_test PRIVATE
+      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english" "${nlohmann_json_SOURCE_DIR}/include")
+    target_compile_definitions(g2p_english_test PRIVATE PCRE2_STATIC)
+    if(WIN32)
+      if(TARGET onnxruntime)
+        set(g2p_runtime_dll "$<TARGET_FILE:onnxruntime>")
+      else()
+        set(g2p_runtime_dll "${ONNXRUNTIME_LIB_DIR}/onnxruntime.dll")
+      endif()
+      add_custom_command(TARGET g2p_english_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${g2p_runtime_dll}" "$<TARGET_FILE_DIR:g2p_english_test>")
+    endif()
+  endblock()
 endif()
 
 if (OCOS_BUILD_SHARED_LIB)

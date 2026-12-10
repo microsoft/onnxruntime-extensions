@@ -39,7 +39,7 @@ std::string ToUtf8(View value) {
 
 Json LoadJson(const std::filesystem::path& path) {
   std::ifstream file(path);
-  if (!file) throw std::runtime_error("English G2P: cannot read " + path.string());
+  if (!file) throw std::ios_base::failure("English G2P: cannot read " + path.string());
   return Json::parse(file);
 }
 bool Has(View characters, char32_t c) { return characters.find(c) != View::npos; }
@@ -83,7 +83,9 @@ double ParseNumber(View value) {
 }
 
 Unicode::Unicode(const Json& data) {
-  if (data.at("version") != "15.0.0") throw std::invalid_argument("English G2P: unsupported Unicode version");
+  if (data.at("version") != "15.0.0" || std::string(utf8proc_unicode_version()) != "15.0.0") {
+    throw std::invalid_argument("English G2P: resource and utf8proc Unicode versions must be 15.0.0");
+  }
   for (const auto& entry : data.at("characters")) {
     Character value;
     value.flags = entry.at(1).get<uint8_t>();
@@ -174,6 +176,11 @@ std::vector<Text> Unicode::Words(View value) const {
 }
 
 Regex::Regex(const std::string& expression) {
+  std::array<char, 32> unicode_version{};
+  if (pcre2_config(PCRE2_CONFIG_UNICODE_VERSION, unicode_version.data()) < 0 ||
+      std::string(unicode_version.data()) != "15.0.0") {
+    throw std::invalid_argument("English G2P: PCRE2 Unicode version must be 15.0.0");
+  }
   int error = 0;
   PCRE2_SIZE offset = 0;
   code_.reset(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(expression.data()), expression.size(), PCRE2_UTF | PCRE2_UCP,

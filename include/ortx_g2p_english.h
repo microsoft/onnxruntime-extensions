@@ -10,6 +10,10 @@
 #include <string_view>
 #include <vector>
 
+#include "ext_status.h"
+
+struct OrtApi;
+
 namespace ort_extensions {
 
 struct EnglishG2PMetadata {
@@ -45,18 +49,19 @@ struct EnglishG2POptions {
   std::string unknown = "\xE2\x9D\x93";
 };
 
-// UTF-8 input/output. Resources are prepared offline; inference never downloads data.
-// Throws on invalid input, incompatible resources, or inference failure.
+// UTF-8 input/output. The host owns the ORT API and must keep it alive.
+// Resources are prepared offline; inference never downloads data.
 class EnglishG2P {
  public:
-  explicit EnglishG2P(const std::filesystem::path& resource_directory, EnglishG2POptions options = {});
+  EnglishG2P();
   ~EnglishG2P();
   EnglishG2P(EnglishG2P&&) noexcept;
   EnglishG2P& operator=(EnglishG2P&&) noexcept;
   EnglishG2P(const EnglishG2P&) = delete;
   EnglishG2P& operator=(const EnglishG2P&) = delete;
 
-  EnglishG2PResult operator()(std::string_view text) const;
+  OrtxStatus Init(const OrtApi& api, const std::filesystem::path& resource_directory, EnglishG2POptions options = {});
+  OrtxStatus Compute(std::string_view text, EnglishG2PResult& result) const;
 
  private:
   struct Impl;

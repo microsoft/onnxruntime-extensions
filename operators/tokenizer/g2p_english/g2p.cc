@@ -7,6 +7,8 @@
 #include "pronunciation.h"
 
 #include <map>
+#include <ios>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -149,15 +151,54 @@ EnglishG2PToken OutputToken(const Token& token) {
   return result;
 }
 
+template <typename Function>
+OrtxStatus WithStatus(Function&& function) {
+  try {
+    function();
+    return {};
+  } catch (const InferenceError& error) {
+    switch (error.Code()) {
+      case ORT_INVALID_ARGUMENT:
+        return {kOrtxErrorInvalidArgument, error.what()};
+      case ORT_NO_SUCHFILE:
+        return {kOrtxErrorInvalidFile, error.what()};
+      case ORT_INVALID_PROTOBUF:
+      case ORT_INVALID_GRAPH:
+        return {kOrtxErrorCorruptData, error.what()};
+      case ORT_NOT_IMPLEMENTED:
+        return {kOrtxErrorNotImplemented, error.what()};
+      default:
+        return {kOrtxErrorInternal, error.what()};
+    }
+  } catch (const Json::exception& error) {
+    return {kOrtxErrorCorruptData, error.what()};
+  } catch (const std::ios_base::failure& error) {
+    return {kOrtxErrorInvalidFile, error.what()};
+  } catch (const std::filesystem::filesystem_error& error) {
+    return {kOrtxErrorInvalidFile, error.what()};
+  } catch (const std::invalid_argument& error) {
+    return {kOrtxErrorInvalidArgument, error.what()};
+  } catch (const std::out_of_range& error) {
+    return {kOrtxErrorOutOfRange, error.what()};
+  } catch (const std::logic_error& error) {
+    return {kOrtxErrorInternal, error.what()};
+  } catch (const std::runtime_error& error) {
+    return {kOrtxErrorInternal, error.what()};
+  } catch (const std::bad_alloc& error) {
+    return {kOrtxErrorOutOfMemory, error.what()};
+  }
+}
+
 }  // namespace
 
 struct EnglishG2P::Impl {
-  Impl(const std::filesystem::path& directory, EnglishG2POptions settings)
+  Impl(const OrtApi& api, const std::filesystem::path& directory, EnglishG2POptions settings)
       : options(std::move(settings)),
         unicode(LoadJson(CheckedDirectory(directory) / "unicode.json")),
-        frontend(directory, unicode),
+        runtime(api),
+        frontend(runtime, directory, unicode),
         pronouncer(directory, unicode, options.british),
-        fallback(directory, options.british),
+        fallback(runtime, directory, options.british),
         subtokens(ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
                          U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
                          U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
@@ -273,7 +314,7 @@ struct EnglishG2P::Impl {
     bool compound = false;
   };
 
-  std::vector<Group> Regroup(const std::vector<Token>& tokens) const {
+  std::vector<Group> Retokenize(const std::vector<Token>& tokens) const {
     static const std::set<Text> punctuation_tags{U".",  U",", U"-LRB-", U"-RRB-", U"``", U"\"\"",
                                                  U"''", U":", U"$",     U"#",     U"NFP"};
     static const std::map<Text, Text> punctuation_phones{
@@ -429,7 +470,7 @@ struct EnglishG2P::Impl {
       } else
         folded.push_back(std::move(token));
     }
-    auto groups = Regroup(folded);
+    auto groups = Retokenize(folded);
     Context context;
     for (auto group = groups.rbegin(); group != groups.rend(); ++group) PronounceGroup(*group, context);
     EnglishG2PResult result;
@@ -446,6 +487,7 @@ struct EnglishG2P::Impl {
 
   EnglishG2POptions options;
   Unicode unicode;
+  Runtime runtime;
   Frontend frontend;
   Pronouncer pronouncer;
   NeuralFallback fallback;
@@ -453,11 +495,21 @@ struct EnglishG2P::Impl {
   Regex subtokens;
 };
 
-EnglishG2P::EnglishG2P(const std::filesystem::path& directory, EnglishG2POptions options)
-    : impl_(std::make_unique<Impl>(directory, std::move(options))) {}
+EnglishG2P::EnglishG2P() = default;
 EnglishG2P::~EnglishG2P() = default;
 EnglishG2P::EnglishG2P(EnglishG2P&&) noexcept = default;
 EnglishG2P& EnglishG2P::operator=(EnglishG2P&&) noexcept = default;
-EnglishG2PResult EnglishG2P::operator()(std::string_view text) const { return impl_->Run(text); }
+OrtxStatus EnglishG2P::Init(const OrtApi& api, const std::filesystem::path& directory, EnglishG2POptions options) {
+  return WithStatus([&] {
+    auto implementation = std::make_unique<Impl>(api, directory, std::move(options));
+    impl_ = std::move(implementation);
+  });
+}
+
+OrtxStatus EnglishG2P::Compute(std::string_view text, EnglishG2PResult& result) const {
+  result = {};
+  if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before Compute"};
+  return WithStatus([&] { result = impl_->Run(text); });
+}
 
 }  // namespace ort_extensions

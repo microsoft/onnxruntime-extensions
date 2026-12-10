@@ -57,28 +57,6 @@ std::array<uint32_t, 4> HashFeature(uint64_t input, uint32_t seed) {
   return {static_cast<uint32_t>(a), static_cast<uint32_t>(a >> 32), static_cast<uint32_t>(b),
           static_cast<uint32_t>(b >> 32)};
 }
-Ort::SessionOptions ModelOptions() {
-  Ort::SessionOptions options;
-  options.SetIntraOpNumThreads(1);
-  options.SetInterOpNumThreads(1);
-  return options;
-}
-void CheckModel(const Ort::Session& model, bool input, size_t index, const char* name, ONNXTensorElementDataType type,
-                const std::vector<int64_t>& expected) {
-  Ort::AllocatorWithDefaultOptions allocator;
-  const auto actual_name =
-      input ? model.GetInputNameAllocated(index, allocator) : model.GetOutputNameAllocated(index, allocator);
-  const auto info = input ? model.GetInputTypeInfo(index) : model.GetOutputTypeInfo(index);
-  const auto tensor = info.GetTensorTypeAndShapeInfo();
-  const auto shape = tensor.GetShape();
-  bool compatible = shape.size() == expected.size();
-  for (size_t i = 0; compatible && i < shape.size(); ++i) {
-    compatible = expected[i] < 0 || shape[i] < 0 || shape[i] == expected[i];
-  }
-  if (std::string(actual_name.get()) != name || tensor.GetElementType() != type || !compatible) {
-    throw std::invalid_argument(std::string("English G2P: incompatible model tensor ") + name);
-  }
-}
 Text WordShape(View text, const Unicode& unicode) {
   if (text.size() >= 100) return U"LONG";
   Text result;
@@ -95,13 +73,15 @@ Text WordShape(View text, const Unicode& unicode) {
 
 }  // namespace
 
-Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicode)
+Frontend::Frontend(const Runtime& runtime, const std::filesystem::path& directory, const Unicode& unicode)
     : unicode_(unicode),
+      runtime_(runtime),
       config_(LoadJson(directory / "tokenizer.json")),
       prefix_(config_.at("prefix")),
       suffix_(config_.at("suffix")),
       infix_(config_.at("infix")),
-      url_(config_.at("url")) {
+      url_(config_.at("url")),
+      tagger_(runtime, directory / "tagger.onnx") {
   if (config_.at("embeddings").size() != 6 || config_.at("labels").size() != 50) {
     throw std::invalid_argument("English G2P: incompatible tagger configuration");
   }
@@ -111,13 +91,7 @@ Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicod
       throw std::invalid_argument("English G2P: invalid hash-embedding parameters");
     }
   }
-  auto options = ModelOptions();
-  tagger_ = Ort::Session(environment_, (directory / "tagger.onnx").c_str(), options);
-  if (tagger_.GetInputCount() != 1 || tagger_.GetOutputCount() != 1) {
-    throw std::invalid_argument("English G2P: incompatible POS model");
-  }
-  CheckModel(tagger_, true, 0, "features", ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, {-1, 6, 4});
-  CheckModel(tagger_, false, 0, "scores", ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {-1, 50});
+  tagger_.CheckSignature({"features"}, {ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64}, {{-1, 6, 4}}, "scores", {-1, 50});
   for (const auto& entry : config_.at("rules").items()) {
     auto split = Tokenize(FromUtf8(entry.key()), false);
     if (split.empty()) continue;
@@ -198,7 +172,7 @@ std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) cons
   return tokens;
 }
 
-void Frontend::Retokenize(std::vector<LexicalToken>& tokens) const {
+void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
   struct Match {
     size_t begin, end;
   };
@@ -285,20 +259,18 @@ std::vector<int64_t> Frontend::Features(const std::vector<LexicalToken>& tokens)
 
 std::vector<LexicalToken> Frontend::Analyze(View text) const {
   auto tokens = Tokenize(text, true);
-  Retokenize(tokens);
+  Regroup(tokens);
   if (tokens.empty()) return tokens;
   auto features = Features(tokens);
-  const std::array<int64_t, 3> shape{static_cast<int64_t>(tokens.size()), 6, 4};
-  auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-  auto tensor = Ort::Value::CreateTensor<int64_t>(memory, features.data(), features.size(), shape.data(), shape.size());
-  const char* inputs[] = {"features"};
-  const char* outputs[] = {"scores"};
-  auto predictions = tagger_.Run(Ort::RunOptions{}, inputs, &tensor, 1, outputs, 1);
+  const std::vector<int64_t> shape{static_cast<int64_t>(tokens.size()), 6, 4};
+  Tensor tensor(runtime_, features.data(), features.size() * sizeof(int64_t), shape,
+                ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
+  auto predictions = tagger_.Run({"features"}, {tensor.Get()}, "scores");
   const auto labels = config_.at("labels").get<std::vector<std::string>>();
-  if (predictions[0].GetTensorTypeAndShapeInfo().GetShape() != std::vector<int64_t>{shape[0], 50}) {
+  if (predictions.Shape() != std::vector<int64_t>{shape[0], 50}) {
     throw std::runtime_error("English G2P: incorrect tagger output shape");
   }
-  const float* scores = predictions[0].GetTensorData<float>();
+  const float* scores = predictions.Data<float>();
   for (size_t i = 0; i < tokens.size(); ++i) {
     const auto* begin = scores + 50 * i;
     tokens[i].tag = FromUtf8(labels.at(static_cast<size_t>(std::max_element(begin, begin + 50) - begin)));
@@ -306,9 +278,11 @@ std::vector<LexicalToken> Frontend::Analyze(View text) const {
   return tokens;
 }
 
-NeuralFallback::NeuralFallback(const std::filesystem::path& directory, bool british) {
-  const std::string dialect = british ? "gb" : "us";
-  config_ = LoadJson(directory / (dialect + ".fallback.json"));
+NeuralFallback::NeuralFallback(const Runtime& runtime, const std::filesystem::path& directory, bool british)
+    : config_(LoadJson(directory / (british ? "gb.fallback.json" : "us.fallback.json"))),
+      runtime_(runtime),
+      encoder_(runtime, directory / (british ? "gb.encoder.onnx" : "us.encoder.onnx")),
+      decoder_(runtime, directory / (british ? "gb.decoder.onnx" : "us.decoder.onnx")) {
   if (config_.at("position_limit") != 64 || config_.at("decoder_limit") != 21 || config_.at("start") != 1 ||
       config_.at("end") != 2 || config_.at("forced_end") != 2) {
     throw std::invalid_argument("English G2P: incompatible neural fallback settings");
@@ -316,18 +290,11 @@ NeuralFallback::NeuralFallback(const std::filesystem::path& directory, bool brit
   const auto alphabet = FromUtf8(config_.at("graphemes").get<std::string>());
   for (size_t i = 0; i < alphabet.size(); ++i) characters_[alphabet[i]] = static_cast<int64_t>(i);
   alphabet_ = FromUtf8(config_.at("phonemes").get<std::string>());
-  auto options = ModelOptions();
-  encoder_ = Ort::Session(environment_, (directory / (dialect + ".encoder.onnx")).c_str(), options);
-  decoder_ = Ort::Session(environment_, (directory / (dialect + ".decoder.onnx")).c_str(), options);
-  if (encoder_.GetInputCount() != 1 || encoder_.GetOutputCount() != 1 || decoder_.GetInputCount() != 2 ||
-      decoder_.GetOutputCount() != 1) {
-    throw std::invalid_argument("English G2P: incompatible fallback model signature");
-  }
-  CheckModel(encoder_, true, 0, "input_ids", ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, {1, -1});
-  CheckModel(encoder_, false, 0, "encoder_state", ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {1, -1, 128});
-  CheckModel(decoder_, true, 0, "input_ids", ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, {1, -1});
-  CheckModel(decoder_, true, 1, "encoder_state", ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {1, -1, 128});
-  CheckModel(decoder_, false, 0, "logits", ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, {1, -1, 63});
+  encoder_.CheckSignature({"input_ids"}, {ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64}, {{1, -1}}, "encoder_state",
+                          {1, -1, 128});
+  decoder_.CheckSignature({"input_ids", "encoder_state"},
+                          {ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT},
+                          {{1, -1}, {1, -1, 128}}, "logits", {1, -1, 63});
 }
 
 Text NeuralFallback::Pronounce(View word) const {
@@ -339,31 +306,23 @@ Text NeuralFallback::Pronounce(View word) const {
     input.push_back(found == characters_.end() ? 3 : found->second);
   }
   input.push_back(2);
-  auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-  std::array<int64_t, 2> shape{1, static_cast<int64_t>(input.size())};
-  auto tensor = Ort::Value::CreateTensor<int64_t>(memory, input.data(), input.size(), shape.data(), shape.size());
-  const char* encoder_inputs[] = {"input_ids"};
-  const char* encoder_outputs[] = {"encoder_state"};
-  auto hidden = encoder_.Run(Ort::RunOptions{}, encoder_inputs, &tensor, 1, encoder_outputs, 1);
-  const auto hidden_shape = hidden[0].GetTensorTypeAndShapeInfo().GetShape();
+  std::vector<int64_t> shape{1, static_cast<int64_t>(input.size())};
+  Tensor tensor(runtime_, input.data(), input.size() * sizeof(int64_t), shape, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
+  auto hidden = encoder_.Run({"input_ids"}, {tensor.Get()}, "encoder_state");
+  const auto hidden_shape = hidden.Shape();
   if (hidden_shape != std::vector<int64_t>{1, shape[1], 128})
     throw std::runtime_error("English G2P: invalid encoder result");
   std::vector<int64_t> prefix{1};
   Text result;
   while (prefix.size() < 21) {
     shape[1] = static_cast<int64_t>(prefix.size());
-    std::array<Ort::Value, 2> tensors{
-        Ort::Value::CreateTensor<int64_t>(memory, prefix.data(), prefix.size(), shape.data(), shape.size()),
-        Ort::Value::CreateTensor<float>(memory, hidden[0].GetTensorMutableData<float>(),
-                                        hidden[0].GetTensorTypeAndShapeInfo().GetElementCount(), hidden_shape.data(),
-                                        hidden_shape.size())};
-    const char* names[] = {"input_ids", "encoder_state"};
-    const char* outputs[] = {"logits"};
-    auto prediction = decoder_.Run(Ort::RunOptions{}, names, tensors.data(), tensors.size(), outputs, 1);
-    if (prediction[0].GetTensorTypeAndShapeInfo().GetShape() != std::vector<int64_t>{1, shape[1], 63}) {
+    Tensor decoder_input(runtime_, prefix.data(), prefix.size() * sizeof(int64_t), shape,
+                         ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
+    auto prediction = decoder_.Run({"input_ids", "encoder_state"}, {decoder_input.Get(), hidden.Get()}, "logits");
+    if (prediction.Shape() != std::vector<int64_t>{1, shape[1], 63}) {
       throw std::runtime_error("English G2P: invalid decoder result");
     }
-    const auto* logits = prediction[0].GetTensorData<float>() + (prefix.size() - 1) * 63;
+    const auto* logits = prediction.Data<float>() + (prefix.size() - 1) * 63;
     const auto next =
         prefix.size() == 20 ? int64_t{2} : static_cast<int64_t>(std::max_element(logits, logits + 63) - logits);
     prefix.push_back(next);

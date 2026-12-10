@@ -4,7 +4,6 @@
 #include "ortx_g2p_english.h"
 #include "frontend.h"
 
-#include <cstdlib>
 #include <future>
 #include <gtest/gtest.h>
 
@@ -13,19 +12,19 @@ using namespace ort_extensions;
 namespace detail = ort_extensions::english_g2p;
 using Json = detail::Json;
 
-std::filesystem::path Assets() {
-#ifdef _WIN32
-  char* value = nullptr;
-  size_t size = 0;
-  if (_dupenv_s(&value, &size, "ORTX_ENGLISH_G2P_TEST_DATA") != 0) {
-    throw std::runtime_error("Cannot read ORTX_ENGLISH_G2P_TEST_DATA");
-  }
-  std::unique_ptr<char, decltype(&std::free)> owner(value, &std::free);
-#else
-  const auto* value = std::getenv("ORTX_ENGLISH_G2P_TEST_DATA");
-#endif
-  if (!value || !*value) throw std::runtime_error("Set ORTX_ENGLISH_G2P_TEST_DATA to fresh reference resources");
-  return std::filesystem::u8path(value);
+std::filesystem::path Assets() { return std::filesystem::path("data") / "g2p_english"; }
+
+const OrtApi& Api() {
+  const auto* api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+  if (!api) throw std::runtime_error("The test runtime does not support the configured ORT API version");
+  return *api;
+}
+
+EnglishG2PResult Phonemize(const EnglishG2P& g2p, std::string_view text) {
+  EnglishG2PResult result;
+  const auto status = g2p.Compute(text, result);
+  if (!status.IsOk()) throw std::runtime_error(status.ToString());
+  return result;
 }
 template <typename T>
 Json Nullable(const std::optional<T>& value) {
@@ -54,7 +53,8 @@ Json Record(const EnglishG2PToken& token) {
 TEST(EnglishG2P, UpstreamTokenizationPosAndHashEmbeddings) {
   const auto path = Assets();
   detail::Unicode unicode(detail::LoadJson(path / "unicode.json"));
-  detail::Frontend frontend(path, unicode);
+  detail::Runtime runtime(Api());
+  detail::Frontend frontend(runtime, path, unicode);
   for (const auto& fixture : detail::LoadJson(path / "us.fixtures.json")) {
     SCOPED_TRACE(fixture.at("input").get<std::string>());
     const auto tokens = frontend.Analyze(detail::FromUtf8(fixture.at("processed").get<std::string>()));
@@ -98,7 +98,9 @@ TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
     const auto path = Assets();
     EnglishG2POptions defaults;
     defaults.british = british;
-    EnglishG2P g2p(path, defaults);
+    EnglishG2P g2p;
+    const auto init = g2p.Init(Api(), path, defaults);
+    ASSERT_TRUE(init.IsOk()) << init.ToString();
     for (const auto& fixture : detail::LoadJson(path / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
       SCOPED_TRACE(std::string(british ? "GB: " : "US: ") + fixture.at("input").get<std::string>());
       std::unique_ptr<EnglishG2P> configured;
@@ -106,9 +108,11 @@ TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
         auto options = defaults;
         if (!fixture.at("version").is_null()) options.version = fixture.at("version").get<std::string>();
         options.preprocess = fixture.at("preprocess").get<bool>();
-        configured = std::make_unique<EnglishG2P>(path, options);
+        configured = std::make_unique<EnglishG2P>();
+        const auto status = configured->Init(Api(), path, options);
+        ASSERT_TRUE(status.IsOk()) << status.ToString();
       }
-      const auto result = (configured ? *configured : g2p)(fixture.at("input").get<std::string>());
+      const auto result = Phonemize(configured ? *configured : g2p, fixture.at("input").get<std::string>());
       EXPECT_EQ(result.phonemes, fixture.at("phonemes").get<std::string>());
       Json records = Json::array();
       for (const auto& token : result.tokens) records.push_back(Record(token));
@@ -118,23 +122,39 @@ TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
 }
 
 TEST(EnglishG2P, RejectsInvalidInputAndUnsupportedResources) {
-  EnglishG2P g2p(Assets());
-  EXPECT_THROW(g2p(std::string("\xc0\xaf", 2)), std::invalid_argument);
-  EXPECT_THROW(g2p(std::string("\xed\xa0\x80", 3)), std::invalid_argument);
-  EXPECT_THROW(g2p(std::string(63, 'q')), std::out_of_range);
-  EXPECT_THROW(EnglishG2P(Assets() / "nonexistent"), std::runtime_error);
+  EnglishG2P g2p;
+  EnglishG2PResult result;
+  EXPECT_EQ(g2p.Compute("text", result).Code(), kOrtxErrorInvalidArgument);
+  auto status = g2p.Init(Api(), Assets());
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  for (const auto& text : {std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3)}) {
+    result = Phonemize(g2p, "The apple.");
+    status = g2p.Compute(text, result);
+    EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
+    EXPECT_STRNE(status.Message(), "");
+    EXPECT_TRUE(result.phonemes.empty());
+    EXPECT_TRUE(result.tokens.empty());
+  }
+  status = g2p.Compute(std::string(63, 'q'), result);
+  EXPECT_EQ(status.Code(), kOrtxErrorOutOfRange);
+  EXPECT_TRUE(result.tokens.empty());
+  status = g2p.Init(Api(), Assets() / "nonexistent");
+  EXPECT_EQ(status.Code(), kOrtxErrorInvalidFile);
+  EXPECT_FALSE(Phonemize(g2p, "The apple.").tokens.empty());
 }
 
 TEST(EnglishG2P, PreservesEmptyVersusUnsetAndConcurrentCalls) {
-  EnglishG2P g2p(Assets());
-  EXPECT_TRUE(g2p("").tokens.empty());
-  const auto empty = g2p("[word](///)");
+  EnglishG2P g2p;
+  const auto status = g2p.Init(Api(), Assets());
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  EXPECT_TRUE(Phonemize(g2p, "").tokens.empty());
+  const auto empty = Phonemize(g2p, "[word](///)");
   ASSERT_FALSE(empty.tokens.empty());
   EXPECT_EQ(empty.tokens[0].phonemes, std::optional<std::string>(""));
   EXPECT_FALSE(empty.tokens[0].start_ts.has_value());
-  const auto expected = g2p("The apple and the banana.").phonemes;
-  auto a = std::async(std::launch::async, [&] { return g2p("The apple and the banana.").phonemes; });
-  auto b = std::async(std::launch::async, [&] { return g2p("The apple and the banana.").phonemes; });
+  const auto expected = Phonemize(g2p, "The apple and the banana.").phonemes;
+  auto a = std::async(std::launch::async, [&] { return Phonemize(g2p, "The apple and the banana.").phonemes; });
+  auto b = std::async(std::launch::async, [&] { return Phonemize(g2p, "The apple and the banana.").phonemes; });
   EXPECT_EQ(a.get(), expected);
   EXPECT_EQ(b.get(), expected);
 }

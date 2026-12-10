@@ -1,46 +1,69 @@
-# English G2P (native C++)
+# English G2P tokenizer
 
-The optional `ortx_english_g2p` library implements:
+The English G2P core converts UTF-8 text into a phoneme string and ordered
+Misaki token records. It does not perform Kokoro vocabulary mapping, boundary
+insertion, inference-length chunking, truncation, or preprocessor/GenAI integration.
 
-```text
-English UTF-8 text -> phoneme string + ordered Misaki token records
+## Building and calling the core
+
+Enable `OCOS_ENABLE_ENGLISH_G2P=ON` in the normal Extensions build. The sources
+are part of `ocos_operators` and its normal `ortcustomops` /
+`onnxruntime_extensions` dependency chain; there is no separate G2P library.
+The option is off by default and participates in the existing operator presets.
+
+The code requires C++17 and exceptions. PCRE2 and utf8proc dependencies are
+configured through `cmake/externals`. They are reused if their targets already
+exist; configuration does not force changes to the parent project's cache.
+Reused Unicode libraries must match Unicode 15.0.0; initialization reports an
+incompatible version explicitly.
+
+Include [ortx_g2p_english.h](../include/ortx_g2p_english.h). Initialize with the
+host's `OrtApi` and a prepared resource directory:
+
+```cpp
+// api is the host's const OrtApi&.
+ort_extensions::EnglishG2P tokenizer;
+ort_extensions::EnglishG2POptions options;
+options.british = false;
+auto status = tokenizer.Init(api, resource_directory, options);
+if (!status.IsOk()) {
+  throw std::runtime_error(status.ToString());
+}
+
+ort_extensions::EnglishG2PResult result;
+status = tokenizer.Compute("The apple and the banana.", result);
+if (!status.IsOk()) {
+  throw std::runtime_error(status.ToString());
+}
 ```
 
-It includes spaCy-compatible English tokenization, whitespace handling, POS
-feature extraction, annotation alignment, pronunciation dictionaries, number
-expansion, morphology, contextual pronunciation, and neural OOV fallback.
-The learned tagger and fallback execute through ONNX Runtime. Inference does
-not require Python, make network requests, or download files.
+`Init` and `Compute` return `OrtxStatus`, including an error message on failure.
+An unsuccessful `Init` leaves a previously initialized tokenizer unchanged;
+an unsuccessful `Compute` clears the output rather than returning partial data.
+Concurrent `Compute` calls are supported after initialization; `Init` must not
+run concurrently with them.
 
-There is **no** Kokoro vocabulary mapping, boundary-token insertion, inference
-chunking, truncation, preprocessor registration, or GenAI integration.
+The host must keep its ORT API available for the tokenizer's lifetime. The core
+uses that API directly, with one owned environment and RAII-managed sessions
+per instance. It does not link another runtime library, initialize a process-global
+C++ API pointer, require Python during inference, or download files at runtime.
+This is a native core interface, not a newly registered ONNX operator or C ABI.
 
-## Reference and scope
+## Reference and resources
 
-The reference configuration is:
+The reference configuration is Misaki source revision
+`fba1236595f2d2bf21d414ba6e57d25256afada3`, spaCy 3.8.5, Thinc 8.3.6,
+`en_core_web_sm` 3.8.0 (`trf=False`), and Unicode 15.0.0.
+US and British English are supported.
 
-- Misaki source revision `fba1236595f2d2bf21d414ba6e57d25256afada3`.
-- spaCy 3.8.5, Thinc 8.3.6, and `en_core_web_sm` 3.8.0 (`trf=False`).
-- US and British dictionaries and pinned PeterReid neural fallback models.
-- Python 3.12 / Unicode 15.0.0 for offline resource preparation.
+The original learned POS network and pinned PeterReid neural OOV models execute
+through ORT. This is Misaki's default neural fallback, not Kokoro's explicitly
+supplied eSpeak fallback. Python callback preprocessors/fallbacks and spaCy's
+transformer configuration are not supported.
 
-This source revision differs from the published Misaki 0.9.4 package.
-The fallback matches Misaki's default **neural** fallback, not Kokoro's
-explicitly supplied eSpeak fallback. Python callback preprocessors/fallbacks
-and transformer-based spaCy tagging are not included.
-
-Inputs are assumed to fit the downstream model's single-pass phoneme limit.
-The G2P library does not enforce a Kokoro limit. It does reject processed input
-over spaCy's default 1,000,000 Unicode code points and unknown words exceeding
-the fallback model's 64 input positions (including two boundaries).
-Invalid UTF-8, unavailable resources, and inference failures raise exceptions;
-they are not converted into successful empty or truncated results.
-
-## Prepare resources
-
-Use a separate Python 3.12 environment. The preparation tool downloads pinned
-upstream source/weights, exports the models, checks export predictions against
-the originals, and generates independent phoneme/token/POS reference fixtures.
+Resource preparation uses Python 3.12 and downloads pinned upstream source and
+weights. It verifies source/Unicode checksums and exported model predictions.
+The manifest records versions and output checksums.
 
 ```powershell
 py -3.12 -m venv build_g2p\venv
@@ -48,71 +71,54 @@ py -3.12 -m venv build_g2p\venv
 .\build_g2p\venv\Scripts\python.exe tools\g2p\prepare.py build_g2p\assets
 ```
 
-Deploy the JSON/ONNX resource files and accompanying license/model-card files
-together. `reference`, `*.fixtures.json`, and `DerivedCoreProperties.txt` are
-development/reference inputs and are not needed during inference. The manifest
-records pinned versions and SHA-256 digests; source modules and Unicode data are
-also checked against fixed digests before preparation uses them.
+Deploy the JSON/ONNX resource files and accompanying licenses/model cards.
+The reference source directory and original Unicode input file are preparation
+inputs rather than runtime dependencies.
 
-## Build
+## Output
 
-Configure the repository as usual with `OCOS_ENABLE_ENGLISH_G2P=ON` and a matching
-ONNX Runtime SDK. Supply `ONNXRUNTIME_PKG_DIR` (with `include` and `lib`), or
-`ONNXRUNTIME_INCLUDE_DIR` and `ONNXRUNTIME_LIB_DIR`.
+`Impl::Retokenize` mirrors Misaki's `G2P.retokenize()`. The separate
+`Frontend::Regroup` pass applies spaCy tokenizer exceptions.
 
-The feature is off by default. It requires C++17 and exceptions, and adds a
-separate static target `ortx_english_g2p`, linked to ONNX Runtime, PCRE2, and
-utf8proc. Existing operator/tokenizer implementations are unchanged.
+- `phonemes` is the complete UTF-8 string, including stress, punctuation, and
+  Misaki's whitespace behavior; no extra trimming is added.
+- `tokens` contains final merged/retokenized records. Each exposes `text`, `tag`,
+  `whitespace`, optional `phonemes`, `start_ts`, `end_ts`, and `metadata`.
+- `metadata` represents Misaki's `_` dictionary: `is_head`, `alias`, `stress`,
+  `currency`, `num_flags`, `prespace`, and `rating`. A separate top-level `rating`
+  preserves the reference's dynamic attribute.
+- `std::nullopt` represents unset values and remains distinct from an empty
+  string. G2P does not populate timestamps.
 
-Link the target and include [ortx_g2p_english.h](../include/ortx_g2p_english.h):
+Options support British pronunciation, disabling annotation preprocessing,
+the version-dependent phoneme substitutions (`version="2.0"`), and an unknown
+marker. Defaults match the pinned source.
 
-```cpp
-#include "ortx_g2p_english.h"
+Inputs are assumed to fit the downstream model's single-pass phoneme limit.
+The core only enforces spaCy's 1,000,000 processed-character limit and the neural
+fallback's 64 input positions, including its two boundaries.
 
-ort_extensions::EnglishG2POptions options;
-options.british = false;
-ort_extensions::EnglishG2P g2p(
-    std::filesystem::u8path("build_g2p\\assets"), options);
+## Tests
 
-auto result = g2p("The apple and the banana.");
-// result.phonemes is UTF-8; result.tokens contains the final token records.
-```
-
-Initialization loads immutable resources once. Multiple calls on an initialized
-instance may run concurrently; per-call token and decoding state is independent.
-
-## Output fidelity
-
-Both returns of the original G2P are represented:
-
-- `phonemes`: the complete UTF-8 phoneme string, including stress, punctuation,
-  and whitespace. No additional trimming is performed.
-- `tokens`: the final Misaki records after retokenization/merging, not merely
-  spaCy's initial tokens.
-
-Each token exposes `text`, `tag`, `whitespace`, optional `phonemes`, `start_ts`,
-`end_ts`, and `metadata`. The latter represents Misaki's `_` dictionary:
-`is_head`, `alias`, `stress`, `currency`, `num_flags`, `prespace`, and `rating`.
-A separate optional top-level `rating` preserves the dynamic attribute written
-by the reference. `std::nullopt` represents unset values; empty strings remain
-distinct. G2P does not populate timestamps.
-
-`EnglishG2POptions` also supports `preprocess=false`, version-dependent phoneme
-substitutions (`version="2.0"`), and a configurable unknown marker.
-Defaults match the pinned source.
-
-## Validation
-
-After preparing resources, configure with `OCOS_ENABLE_CTEST=ON` and
-`ORTX_ENGLISH_G2P_TEST_DATA` set to the absolute resource directory:
+Generate assets and reference fixtures under the normal test data tree:
 
 ```powershell
-cmake --build build --config Release --target english_g2p_test
-ctest --test-dir build -C Release -R "^english_g2p_test$" --output-on-failure
+.\build_g2p\venv\Scripts\python.exe tools\g2p\prepare.py test\data\g2p_english
+.\build_g2p\venv\Scripts\python.exe test\g2p_english\generate_fixtures.py
 ```
 
-Tests compare every returned field against the Python reference for both
-accents, plus spaCy tokenization/POS/hash features including all tokenizer
-exceptions. They cover numeric and contextual rules, overrides, Unicode,
-whitespace, invalid input, empty/unset values, and concurrent calls.
-Missing test resources cause an explicit failure, not a skipped parity check.
+The fixture generator is test-only. Once data exists, running the native tests
+does not require Python or the export toolchain. Configure with
+`OCOS_ENABLE_ENGLISH_G2P=ON`, `OCOS_ENABLE_CTEST=ON`, and a matching test runtime
+through `ONNXRUNTIME_LIB_DIR` or the existing `onnxruntime` target:
+
+```powershell
+cmake --build build --config Release --target g2p_english_test
+ctest --test-dir build -C Release -R "^g2p_english_test$" --output-on-failure
+```
+
+Tests use the shared `add_test_target` harness and `data/g2p_english` fixtures,
+including the harness's normal data copying and iOS/XCTest handling. There is
+no G2P-specific test-data environment variable. Missing resources fail explicitly.
+Checks cover both accents, all returned fields, all English tokenizer exceptions,
+POS features/tags, malformed input, initialization/error semantics, and concurrency.
