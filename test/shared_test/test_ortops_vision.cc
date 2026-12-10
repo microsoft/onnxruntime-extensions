@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#ifdef ENABLE_CV2
+#if defined(ENABLE_CV2) && OCOS_ENABLE_IMAGE_CODECS
 
 #include <filesystem>
 #include <fstream>

@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 #include <dlib/matrix.h>
@@ -19,6 +20,14 @@
 #endif
 
 namespace nemo_mel {
+
+namespace {
+void ValidateSTFTSizes(int win_length, int fft_size) {
+  if (win_length <= 0 || fft_size <= 0 || win_length > fft_size) {
+    throw std::invalid_argument("NeMo requires 0 < win_length <= fft_size");
+  }
+}
+}  // namespace
 
 // Apply pre-emphasis filter: y[n] = x[n] - preemph * x[n-1]
 // For batch mode pass prev_sample = 0.0f; for streaming pass the last sample
@@ -92,6 +101,7 @@ std::vector<std::vector<float>> CreateMelFilterbank(int num_mels, int fft_size, 
 
 void ComputeSTFTFrame(const float* frame, const float* window, int frame_len,
                       int fft_size, std::vector<float>& magnitudes) {
+  ValidateSTFTSizes(frame_len, fft_size);
   int num_bins = fft_size / 2 + 1;
   magnitudes.resize(num_bins);
 
@@ -115,6 +125,7 @@ void ComputeSTFTFrame(const float* frame, const float* window, int frame_len,
 
 std::vector<float> NemoComputeLogMelBatch(const float* audio, size_t num_samples,
                                           const NemoMelConfig& cfg, int& out_num_frames) {
+  ValidateSTFTSizes(cfg.win_length, cfg.fft_size);
   auto mel_filters = CreateMelFilterbank(cfg.num_mels, cfg.fft_size, cfg.sample_rate);
   auto window = hann_window(cfg.win_length);
 
@@ -142,18 +153,23 @@ std::vector<float> NemoComputeLogMelBatch(const float* audio, size_t num_samples
   int win_offset = (cfg.fft_size - cfg.win_length) / 2;
   int num_bins = cfg.fft_size / 2 + 1;
   std::vector<float> magnitudes;
-  std::vector<float> mel_spec(cfg.num_mels * num_frames);
+  const size_t mel_rows = static_cast<size_t>(cfg.num_mels);
+  const size_t mel_cols = static_cast<size_t>(num_frames);
+  if (mel_cols != 0 && mel_rows > std::vector<float>().max_size() / mel_cols) {
+    throw std::invalid_argument("NeMo log-mel output size is too large");
+  }
+  std::vector<float> mel_spec(mel_rows * mel_cols);
 
-  for (int t = 0; t < num_frames; ++t) {
-    const float* frame = padded.data() + t * cfg.hop_length + win_offset;
+  for (size_t t = 0; t < mel_cols; ++t) {
+    const float* frame = padded.data() + t * static_cast<size_t>(cfg.hop_length) + win_offset;
     ComputeSTFTFrame(frame, window.data(), cfg.win_length, cfg.fft_size, magnitudes);
 
-    for (int m = 0; m < cfg.num_mels; ++m) {
+    for (size_t m = 0; m < mel_rows; ++m) {
       float val = 0.0f;
       for (int k = 0; k < num_bins; ++k) {
         val += mel_filters[m][k] * magnitudes[k];
       }
-      mel_spec[m * num_frames + t] = std::log(val + cfg.log_eps);
+      mel_spec[m * mel_cols + t] = std::log(val + cfg.log_eps);
     }
   }
 
@@ -162,6 +178,7 @@ std::vector<float> NemoComputeLogMelBatch(const float* audio, size_t num_samples
 
 NemoStreamingMelExtractor::NemoStreamingMelExtractor(const NemoMelConfig& cfg)
     : cfg_(cfg) {
+  ValidateSTFTSizes(cfg_.win_length, cfg_.fft_size);
   mel_filters_ = CreateMelFilterbank(cfg_.num_mels, cfg_.fft_size, cfg_.sample_rate);
   hann_window_ = hann_window_symmetric(cfg_.win_length);
   audio_overlap_.assign(cfg_.fft_size / 2, 0.0f);
@@ -222,24 +239,29 @@ int NemoStreamingMelExtractor::Process(
   int num_frames = static_cast<int>((padded.size() - win_offset - cfg_.win_length) / cfg_.hop_length) + 1;
 
   int num_bins = cfg_.fft_size / 2 + 1;
-  if (mel_capacity < static_cast<size_t>(cfg_.num_mels) * num_frames) {
+  const size_t mel_rows = static_cast<size_t>(cfg_.num_mels);
+  const size_t mel_cols = static_cast<size_t>(num_frames);
+  if (mel_cols != 0 && mel_rows > std::vector<float>().max_size() / mel_cols) {
+    throw std::invalid_argument("NeMo log-mel output size is too large");
+  }
+  if (mel_capacity < mel_rows * mel_cols) {
     return 0;
   }
   std::vector<float> magnitudes;
 
-  for (int t = 0; t < num_frames; ++t) {
-    const float* frame = padded.data() + t * cfg_.hop_length + win_offset;
+  for (size_t t = 0; t < mel_cols; ++t) {
+    const float* frame = padded.data() + t * static_cast<size_t>(cfg_.hop_length) + win_offset;
 
     // FFT with symmetric Hann window (win_length samples, zero-padded to fft_size)
     ComputeSTFTFrame(frame, hann_window_.data(), cfg_.win_length, cfg_.fft_size, magnitudes);
 
     // Apply mel filterbank + log
-    for (int m = 0; m < cfg_.num_mels; ++m) {
+    for (size_t m = 0; m < mel_rows; ++m) {
       float val = 0.0f;
       for (int k = 0; k < num_bins; ++k) {
         val += mel_filters_[m][k] * magnitudes[k];
       }
-      out_mel[m * num_frames + t] = std::log(val + cfg_.log_eps);
+      out_mel[m * mel_cols + t] = std::log(val + cfg_.log_eps);
     }
   }
 

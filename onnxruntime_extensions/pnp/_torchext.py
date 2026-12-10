@@ -4,7 +4,7 @@ import numpy as np
 from typing import Any
 from onnx import helper
 from onnx import onnx_pb as onnx_proto
-from distutils.version import LooseVersion
+from packaging.version import Version
 from torch.onnx import register_custom_op_symbolic
 
 from ._utils import ONNXModelUtils
@@ -227,7 +227,7 @@ def _symbolic_pythonop(g: torch._C.Graph, n: torch._C.Node, *args, **kwargs):
     return ret
 
 
-if LooseVersion(torch.__version__) >= LooseVersion("1.11"):
+if Version(torch.__version__) >= Version("1.11"):
     register_custom_op_symbolic("prim::PythonOp", _symbolic_pythonop, 1)
 
 

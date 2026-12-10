@@ -8,16 +8,36 @@
 #include <unordered_map>
 #include <algorithm>
 
-#if OCOS_ENABLE_VENDOR_IMAGE_CODECS
-  #if _WIN32
-    #include "image_decoder_win32.hpp"
-  #elif __APPLE__
-    #include "image_decoder_darwin.hpp"
+#if OCOS_ENABLE_IMAGE_CODECS
+  #if OCOS_ENABLE_VENDOR_IMAGE_CODECS
+    #if _WIN32
+      #include "image_decoder_win32.hpp"
+    #elif __APPLE__
+      #include "image_decoder_darwin.hpp"
+    #else
+      #include "image_decoder.hpp"
+    #endif
   #else
     #include "image_decoder.hpp"
   #endif
 #else
-  #include "image_decoder.hpp"
+  #include <cstdint>
+  #include "op_def_struct.h"
+  #include "ext_status.h"
+
+  namespace ort_extensions::internal {
+  static constexpr uint64_t kMaxImageDimension = 16384;
+  static constexpr uint64_t kMaxPixelCount = 100'000'000;
+
+  struct DecodeImage {
+    OrtxStatus OnInit() { return {}; }
+
+    OrtxStatus Compute(const ortc::Tensor<uint8_t>&, ortc::Tensor<uint8_t>&) const {
+      return {kOrtxErrorInvalidArgument,
+              "[ImageDecoder]: Image codecs are disabled in this build (OCOS_ENABLE_IMAGE_CODECS=OFF)."};
+    }
+  };
+  }  // namespace ort_extensions::internal
 #endif
 
 namespace ort_extensions {
