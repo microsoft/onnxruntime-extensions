@@ -14,6 +14,7 @@ The option is off by default and participates in the existing operator presets.
 The code requires C++17 and exceptions. PCRE2 and utf8proc dependencies are
 configured through `cmake/externals`. They are reused if their targets already
 exist; configuration does not force changes to the parent project's cache.
+
 Reused Unicode libraries must match Unicode 15.0.0; initialization reports an
 incompatible version explicitly.
 
