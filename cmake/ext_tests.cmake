@@ -16,6 +16,25 @@ set(TEST_SRC_DIR ${PROJECT_SOURCE_DIR}/test)
 message(STATUS "Fetch googletest")
 include(googletest)
 
+if(OCOS_ENABLE_ENGLISH_G2P)
+  add_executable(english_g2p_test "${TEST_SRC_DIR}/english_g2p/test_english_g2p.cc")
+  target_include_directories(english_g2p_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/operators/tokenizer/english_g2p"
+    "${nlohmann_json_SOURCE_DIR}/include" "${ONNXRUNTIME_INCLUDE_DIR}")
+  target_compile_definitions(english_g2p_test PRIVATE PCRE2_STATIC)
+  target_link_libraries(english_g2p_test PRIVATE ortx_english_g2p gtest_main pcre2-8-static utf8proc)
+  if(MSVC)
+    target_compile_options(english_g2p_test PRIVATE /utf-8)
+  endif()
+  if(WIN32)
+    add_custom_command(TARGET english_g2p_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${ONNXRUNTIME_LIB_DIR}/onnxruntime.dll" "$<TARGET_FILE_DIR:english_g2p_test>")
+  endif()
+  add_test(NAME english_g2p_test COMMAND english_g2p_test)
+  set_tests_properties(english_g2p_test PROPERTIES
+    ENVIRONMENT "ORTX_ENGLISH_G2P_TEST_DATA=${ORTX_ENGLISH_G2P_TEST_DATA}")
+endif()
+
 if(IOS)
   find_package(XCTest REQUIRED)
 
