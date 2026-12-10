@@ -3,7 +3,7 @@
 
 // Exercise the portable decoder even on platforms whose default is a vendor codec.
 // It is only linked when the portable codecs are enabled.
-#if !OCOS_ENABLE_VENDOR_IMAGE_CODECS || (!defined(_WIN32) && !defined(__APPLE__))
+#if OCOS_ENABLE_IMAGE_CODECS && (!OCOS_ENABLE_VENDOR_IMAGE_CODECS || (!defined(_WIN32) && !defined(__APPLE__)))
 
 #include <algorithm>
 #include <cstdlib>

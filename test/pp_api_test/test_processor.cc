@@ -18,6 +18,8 @@
 
 using namespace ort_extensions;
 
+#if OCOS_ENABLE_IMAGE_CODECS
+
 const char* test_image_paths[] = {"data/processor/standard_s.jpg", "data/processor/australia.jpg", "data/processor/exceltable.png"};
 const size_t test_image_count = sizeof(test_image_paths) / sizeof(test_image_paths[0]);
 
@@ -128,6 +130,8 @@ TEST(ProcessorTest, TestMLlamaImageProcessing) {
   ASSERT_EQ(std::vector<int64_t>(int_data, int_data + 3), std::vector<int64_t>({4, 4, 1}));
 }
 
+#endif
+
 TEST(ProcessorTest, TestMLlamaNonSquareTileSizeRejected) {
   OrtxObjectPtr<OrtxProcessor> processor;
   extError_t err = OrtxCreateProcessor(processor.ToBeAssigned(),
@@ -148,6 +152,8 @@ TEST(ProcessorTest, TestMLlamaMissingSizeRejected) {
                                        "data/processor/mllama/llama_3_image_missing_size.json");
   ASSERT_NE(err, kOrtxOK) << "Missing 'size' must be rejected by Llama3ImageTransform::Init";
 }
+
+#if OCOS_ENABLE_IMAGE_CODECS
 
 TEST(ProcessorTest, TestPhi4VisionProcessor) {
   OrtxObjectPtr<OrtxRawImages> raw_images{};
@@ -205,6 +211,8 @@ TEST(ProcessorTest, TestPhi4VisionProcessor) {
   EXPECT_EQ(std::vector<int64_t>(int_data, int_data + 3), std::vector<int64_t>({2625, 1841, 735}));
 }
 
+#endif
+
 TEST(ProcessorTest, TestSmartResizeMatchesHuggingFace) {
   // LFM2-VL settings; expected sizes are from transformers' Lfm2VlImageProcessor.smart_resize
   Resize resize;
@@ -218,6 +226,8 @@ TEST(ProcessorTest, TestSmartResizeMatchesHuggingFace) {
   EXPECT_FALSE(Resize().Init(AttrDict{{"patch_size", int64_t{0}}}).IsOk());
   EXPECT_FALSE(Resize().Init(AttrDict{{"merge_size", int64_t{0}}}).IsOk());
 }
+
+#if OCOS_ENABLE_IMAGE_CODECS
 
 TEST(ProcessorTest, TestQwen2_5VLImageProcessing) {
   const char* qwen_test_image_path[] = {"data/processor/australia.jpg"};
@@ -573,6 +583,8 @@ TEST(ProcessorTest, TestGemma4UnifiedImageProcessing) {
   }
 }
 
+#endif
+
 TEST(ProcessorTest, TestGemma4UnifiedImageTeacherMergeOracle) {
   // Independent index oracle from transformers SHA
   // c3cd9d06f9140b1e6742174bd90fb712027458ba,
@@ -628,6 +640,8 @@ TEST(ProcessorTest, TestGemma4UnifiedImageTeacherMergeOracle) {
   for (int64_t i = 4 * 6912; i < 5 * 6912; ++i) ASSERT_EQ(pixels.Data()[i], 0.0f);
 }
 
+#if OCOS_ENABLE_IMAGE_CODECS
+
 TEST(ProcessorTest, TestGemma4ImageProcessingMultiImage) {
   // Verify batched processing works with multiple images of different sizes.
   const char* image_paths[] = {"data/processor/standard_s.jpg", "data/processor/australia.jpg"};
@@ -657,6 +671,8 @@ TEST(ProcessorTest, TestGemma4ImageProcessingMultiImage) {
   ASSERT_EQ(num_dims, 3ULL);
   ASSERT_EQ(shape[0], 2);  // batch of 2 images
 }
+
+#endif
 
 TEST(ProcessorTest, TestGemma4ImageResizeBenchmark) {
   // Benchmark the float-domain bicubic resize in isolation (no JPEG decode).
@@ -777,6 +793,8 @@ TEST(ProcessorTest, TestCMYKJpegRejected) {
   // The CMYK JPEG must be rejected somewhere in the pipeline (CWE-122 mitigation)
   ASSERT_NE(err, kOrtxOK) << "CMYK JPEG must be rejected to prevent heap buffer overflow (CWE-122)";
 }
+
+#if OCOS_ENABLE_IMAGE_CODECS
 
 TEST(ProcessorTest, TestPixtralImageProcessingSingleImage) {
   const char* test_image_path[] = {"data/processor/australia.jpg"};
@@ -995,6 +1013,8 @@ TEST(ProcessorTest, TestPixtralImageProcessingMultiImage) {
   }
 }
 
+#endif
+
 namespace {
 struct ScopedImagingAllocHook {
   static inline int active_count = 0;
@@ -1193,6 +1213,7 @@ TEST(ProcessorTest, ImageTransformsHandleFailedImagingAllocationsAndInvalidShape
 
 
 TEST(ProcessorTest, TestPadToSquare) {
+#if OCOS_ENABLE_IMAGE_CODECS
   // Runs a processor config on one image and holds its first output, [1, H, W, C] float.
   auto run = [](const char* config, OrtxRawImages* raw_images, OrtxObjectPtr<OrtxTensorResult>& result,
                 OrtxObjectPtr<OrtxTensor>& tensor) {
@@ -1280,6 +1301,19 @@ TEST(ProcessorTest, TestPadToSquare) {
       }
     }
   }
+#else
+  OrtxObjectPtr<OrtxProcessor> codec_disabled_processor;
+  ASSERT_EQ(OrtxCreateProcessor(codec_disabled_processor.ToBeAssigned(), "data/processor/pad_to_square.json"), kOrtxOK)
+      << OrtxGetLastErrorMessage();
+  const char* path = "data/processor/exceltable.png";
+  OrtxObjectPtr<OrtxRawImages> encoded_images{};
+  ASSERT_EQ(OrtxLoadImages(encoded_images.ToBeAssigned(), &path, 1, nullptr), kOrtxOK);
+  OrtxTensorResult* disabled_result = nullptr;
+  EXPECT_EQ(OrtxImagePreProcess(codec_disabled_processor.get(), encoded_images.get(), &disabled_result),
+            kOrtxErrorInvalidArgument);
+  EXPECT_EQ(disabled_result, nullptr);
+  EXPECT_NE(std::string(OrtxGetLastErrorMessage()).find("OCOS_ENABLE_IMAGE_CODECS=OFF"), std::string::npos);
+#endif
 
   OrtxObjectPtr<OrtxProcessor> processor;
   ASSERT_NE(OrtxCreateProcessor(processor.ToBeAssigned(), "data/processor/pad_to_square_invalid_fill.json"), kOrtxOK);
