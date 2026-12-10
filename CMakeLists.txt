@@ -644,6 +644,7 @@ if(OCOS_ENABLE_VISION)
     "${PROJECT_SOURCE_DIR}/test/pp_api_test/*image*.cc"
     "${PROJECT_SOURCE_DIR}/test/pp_api_test/*imgcodec*.cc"
     "${PROJECT_SOURCE_DIR}/test/pp_api_test/test_processor.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/test_runner_capi.cc"
     "${PROJECT_SOURCE_DIR}/test/shared_test/test_ortops_vision.cc")
   set_source_files_properties(${_VISION_CODEC_SRCS} PROPERTIES COMPILE_DEFINITIONS "${_VISION_CODEC_DEFINITIONS}")
 endif()
