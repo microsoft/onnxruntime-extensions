@@ -8,6 +8,8 @@
 
 using namespace ort_extensions;
 
+#if OCOS_ENABLE_IMAGE_CODECS
+
 TEST(RunnerCApiTest, ImageProcessorRejectsMismatchedTransformChainWithoutOverread) {
   // DecodeImage outputs Tensor<uint8_t>, whereas Normalize requires const Tensor<float>&
   // (normally preceded by Rescale). Chaining DecodeImage directly into Normalize must fail
@@ -141,3 +143,5 @@ TEST(RunnerCApiTest, ImageProcessorRejectsMismatchedTransformChainWithoutOverrea
     ImageProcessor::ClearOutputs(&res);
   }
 }
+
+#endif  // OCOS_ENABLE_IMAGE_CODECS
