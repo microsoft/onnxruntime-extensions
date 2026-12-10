@@ -64,10 +64,10 @@ The feature is off by default. It requires C++17 and exceptions, and adds a
 separate static target `ortx_english_g2p`, linked to ONNX Runtime, PCRE2, and
 utf8proc. Existing operator/tokenizer implementations are unchanged.
 
-Link the target and include [ortx_g2p.h](../include/ortx_g2p.h):
+Link the target and include [ortx_g2p_english.h](../include/ortx_g2p_english.h):
 
 ```cpp
-#include "ortx_g2p.h"
+#include "ortx_g2p_english.h"
 
 ort_extensions::EnglishG2POptions options;
 options.british = false;

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 // English G2P semantics adapted from hexgrad/Misaki (Apache-2.0).
 
-#include "ortx_g2p.h"
+#include "ortx_g2p_english.h"
 #include "frontend.h"
 #include "pronunciation.h"
 

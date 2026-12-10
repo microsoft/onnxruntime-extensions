@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "ortx_g2p.h"
+#include "ortx_g2p_english.h"
 #include "frontend.h"
 
 #include <cstdlib>

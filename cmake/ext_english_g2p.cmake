@@ -34,10 +34,10 @@ else()
 endif()
 
 add_library(ortx_english_g2p STATIC
-  "${PROJECT_SOURCE_DIR}/operators/tokenizer/english_g2p/text.cc"
-  "${PROJECT_SOURCE_DIR}/operators/tokenizer/english_g2p/frontend.cc"
-  "${PROJECT_SOURCE_DIR}/operators/tokenizer/english_g2p/pronunciation.cc"
-  "${PROJECT_SOURCE_DIR}/operators/tokenizer/english_g2p/g2p.cc")
+  "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english/text.cc"
+  "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english/frontend.cc"
+  "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english/pronunciation.cc"
+  "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english/g2p.cc")
 target_include_directories(ortx_english_g2p
   PUBLIC "${PROJECT_SOURCE_DIR}/include"
   PRIVATE "${nlohmann_json_SOURCE_DIR}/include" "${ONNXRUNTIME_INCLUDE_DIR}")

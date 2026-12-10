@@ -17,9 +17,9 @@ message(STATUS "Fetch googletest")
 include(googletest)
 
 if(OCOS_ENABLE_ENGLISH_G2P)
-  add_executable(english_g2p_test "${TEST_SRC_DIR}/english_g2p/test_english_g2p.cc")
+  add_executable(english_g2p_test "${TEST_SRC_DIR}/g2p_english/test_english_g2p.cc")
   target_include_directories(english_g2p_test PRIVATE
-    "${PROJECT_SOURCE_DIR}/operators/tokenizer/english_g2p"
+    "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english"
     "${nlohmann_json_SOURCE_DIR}/include" "${ONNXRUNTIME_INCLUDE_DIR}")
   target_compile_definitions(english_g2p_test PRIVATE PCRE2_STATIC)
   target_link_libraries(english_g2p_test PRIVATE ortx_english_g2p gtest_main pcre2-8-static utf8proc)
