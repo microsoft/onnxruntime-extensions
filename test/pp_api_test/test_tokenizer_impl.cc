@@ -67,6 +67,21 @@ TEST(OrtxTokenizerTest, Gpt4oPunctuationSlashSuffix) {
   }
 }
 
+TEST(OrtxTokenizerTest, NumberRunPattern) {
+  ort_extensions::bpe::PreTokenizerWithRegEx splitter;
+  auto status = splitter.Compile(
+      R"((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}+| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)");
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+
+  splitter.Set(U"I've 1234567 apples\n\nok");
+  std::vector<std::u32string> actual;
+  for (auto token = splitter.GetNextToken(); !token.empty(); token = splitter.GetNextToken()) {
+    actual.emplace_back(token);
+  }
+  const std::vector<std::u32string> expected = {U"I", U"'ve", U" ", U"1234567", U" apples", U"\n\n", U"ok"};
+  EXPECT_EQ(actual, expected);
+}
+
 TEST(OrtxTokenizerTest, PunctuationCrlfOnlySuffixPreserved) {
   ort_extensions::bpe::PreTokenizerWithRegEx splitter;
   auto status = splitter.Compile(R"( ?[^\s\p{L}\p{N}]+[\r\n]*)");
