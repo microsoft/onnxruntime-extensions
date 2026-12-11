@@ -196,6 +196,7 @@ if((TARGET onnxruntime OR ONNXRUNTIME) AND
     target_include_directories(g2p_english_test PRIVATE
       "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english")
     target_compile_definitions(g2p_english_test PRIVATE PCRE2_STATIC)
+    target_compile_options(g2p_english_test PRIVATE ${g2p_compile_options})
     if(WIN32)
       if(TARGET onnxruntime)
         set(g2p_runtime_dll "$<TARGET_FILE:onnxruntime>")

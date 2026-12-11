@@ -15,9 +15,14 @@ An application initializes the helper only when it needs English G2P. Model
 files and runtime resources are needed for `Init`, not for building the library
 or using unrelated operators. Resources remain separately prepared files.
 
-The code requires C++17 and exceptions. PCRE2 and utf8proc dependencies are
-configured through `cmake/externals`. They are reused if their targets already
-exist; configuration does not force changes to the parent project's cache.
+The code requires C++17. Its sources enable exceptions locally, including when
+`OCOS_ENABLE_CPP_EXCEPTIONS=OFF` or the host ORT build disables exceptions.
+`Init` and `Compute` convert internal errors to `OrtxStatus`; existing operators'
+exception settings are unchanged.
+
+PCRE2 and utf8proc dependencies are configured through `cmake/externals`.
+They are reused if their targets already exist; configuration does not force
+changes to the parent project's cache.
 
 Reused Unicode libraries must match Unicode 15.0.0; initialization reports an
 incompatible version explicitly.

@@ -260,8 +260,14 @@ if (OCOS_ENABLE_SELECTED_OPLIST OR OCOS_BUILD_PRESET)
   endif()
 endif()
 
-# The always-available English G2P helper uses exceptions internally.
-set(_OCOS_EXCEPTIONS_REQUIRED ON)
+set(_OCOS_EXCEPTIONS_REQUIRED OFF)
+if (OCOS_ENABLE_GPT2_TOKENIZER OR
+    OCOS_ENABLE_WORDPIECE_TOKENIZER OR
+    OCOS_ENABLE_BLINGFIRE OR
+    OCOS_ENABLE_SPM_TOKENIZER OR
+    (OCOS_ENABLE_CV2 OR OCOS_ENABLE_OPENCV_CODECS OR OCOS_ENABLE_VISION))
+    set(_OCOS_EXCEPTIONS_REQUIRED ON)
+endif()
 
 # Special case an embedded build with ORT exceptions disabled but custom ops that require exceptions.
 # Allow using an override so we can do a direct build of ort-ext in a CI without having to embed it in an ORT build.
@@ -492,6 +498,14 @@ include(pcre2)
 include(utf8proc)
 file(GLOB g2p_TARGET_SRC "operators/tokenizer/g2p_english/*.cc" "operators/tokenizer/g2p_english/*.h")
 list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
+
+# G2P contains its exceptions at Init/Compute; do not change other operators' exception settings.
+if(MSVC)
+  set(g2p_compile_options /EHsc /U_HAS_EXCEPTIONS)
+else()
+  set(g2p_compile_options -fexceptions -funwind-tables -fasynchronous-unwind-tables)
+endif()
+set_property(SOURCE ${g2p_TARGET_SRC} APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
 
 message(STATUS "Fetch json")
 include(json)
