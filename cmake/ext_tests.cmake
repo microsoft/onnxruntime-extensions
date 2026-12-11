@@ -178,21 +178,23 @@ else()
   find_library(ONNXRUNTIME onnxruntime HINTS "${ONNXRUNTIME_LIB_DIR}")
 endif()
 
-if(OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
+if((TARGET onnxruntime OR ONNXRUNTIME) AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/manifest.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/us.fixtures.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/gb.fixtures.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/frontend.fixtures.json")
   block()
     if(TARGET onnxruntime)
       set(g2p_test_runtime onnxruntime)
     elseif(ONNXRUNTIME)
       set(g2p_test_runtime ${ONNXRUNTIME})
-    else()
-      message(FATAL_ERROR "English G2P inference tests require ONNXRUNTIME_LIB_DIR or the onnxruntime target.")
     endif()
     add_test_target(TARGET g2p_english_test
       TEST_SOURCES "${TEST_SRC_DIR}/g2p_english/test_english_g2p.cc"
       LIBRARIES ortcustomops ${g2p_test_runtime} pcre2-8-static utf8proc
       TEST_DATA_DIRECTORIES ${TEST_SRC_DIR}/data)
     target_include_directories(g2p_english_test PRIVATE
-      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english" "${nlohmann_json_SOURCE_DIR}/include")
+      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english")
     target_compile_definitions(g2p_english_test PRIVATE PCRE2_STATIC)
     if(WIN32)
       if(TARGET onnxruntime)
@@ -204,6 +206,8 @@ if(OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
         "${g2p_runtime_dll}" "$<TARGET_FILE_DIR:g2p_english_test>")
     endif()
   endblock()
+else()
+  message(STATUS "English G2P parity tests require prepared test/data/g2p_english data and a test ONNX Runtime library.")
 endif()
 
 if (OCOS_BUILD_SHARED_LIB)

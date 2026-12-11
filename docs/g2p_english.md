@@ -6,10 +6,14 @@ insertion, inference-length chunking, truncation, or preprocessor/GenAI integrat
 
 ## Building and calling the core
 
-Enable `OCOS_ENABLE_ENGLISHG2P_TOKENIZER=ON` in the normal Extensions build. The sources
-are part of `ocos_operators` and its normal `ortcustomops` /
-`onnxruntime_extensions` dependency chain; there is no separate G2P library.
-The option is off by default and participates in the existing operator presets.
+The English G2P helper is always included in the normal Extensions build.
+Its sources are part of `ocos_operators` and the normal `ortcustomops` /
+`onnxruntime_extensions` dependency chain; there is no separate G2P library or
+G2P-specific build selector. Operator presets do not remove this helper.
+
+An application initializes the helper only when it needs English G2P. Model
+files and runtime resources are needed for `Init`, not for building the library
+or using unrelated operators. Resources remain separately prepared files.
 
 The code requires C++17 and exceptions. PCRE2 and utf8proc dependencies are
 configured through `cmake/externals`. They are reused if their targets already
@@ -110,8 +114,8 @@ Generate assets and reference fixtures under the normal test data tree:
 
 The fixture generator is test-only. Once data exists, running the native tests
 does not require Python or the export toolchain. Configure with
-`OCOS_ENABLE_ENGLISHG2P_TOKENIZER=ON`, `OCOS_ENABLE_CTEST=ON`, and a matching test runtime
-through `ONNXRUNTIME_LIB_DIR` or the existing `onnxruntime` target:
+`OCOS_ENABLE_CTEST=ON` and a matching test runtime through `ONNXRUNTIME_LIB_DIR`
+or the existing `onnxruntime` target:
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test
@@ -120,6 +124,12 @@ ctest --test-dir build -C Release -R "^g2p_english_test$" --output-on-failure
 
 Tests use the shared `add_test_target` harness and `data/g2p_english` fixtures,
 including the harness's normal data copying and iOS/XCTest handling. There is
-no G2P-specific test-data environment variable. Missing resources fail explicitly.
+no G2P-specific test-data environment variable. The parity target is configured
+only when the prepared fixtures and test runtime exist; CMake reports missing
+prerequisites without blocking ordinary library builds or unrelated tests.
+Once configured, missing/corrupt resources fail explicitly.
+
 Checks cover both accents, all returned fields, all English tokenizer exceptions,
 POS features/tags, malformed input, initialization/error semantics, and concurrency.
+The ordinary `ocos_test` suite also checks the helper's uninitialized/error-output
+behavior without model files or a linked ONNX Runtime library.

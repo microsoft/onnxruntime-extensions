@@ -81,7 +81,6 @@ option(OCOS_ENABLE_TRIE_TOKENIZER "Enable the TrieTokenizer building" ON)
 option(OCOS_ENABLE_SPM_TOKENIZER "Enable the SentencePiece tokenizer building" ON)
 option(OCOS_ENABLE_WORDPIECE_TOKENIZER "Enable the WordpieceTokenizer building" ON)
 option(OCOS_ENABLE_BERT_TOKENIZER "Enable the BertTokenizer building" ON)
-option(OCOS_ENABLE_ENGLISHG2P_TOKENIZER "Enable the Misaki English G2P tokenizer" OFF)
 option(OCOS_ENABLE_BLINGFIRE "Enable operators depending on the Blingfire library" ON)
 option(OCOS_ENABLE_MATH "Enable math tensor operators building" ON)
 option(OCOS_ENABLE_DLIB "Enable operators like Inverse depending on DLIB" ON)
@@ -123,7 +122,6 @@ function(disable_all_operators)
   set(OCOS_ENABLE_TRIE_TOKENIZER OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_SPM_TOKENIZER OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_BERT_TOKENIZER OFF CACHE INTERNAL "" FORCE)
-  set(OCOS_ENABLE_ENGLISHG2P_TOKENIZER OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_BLINGFIRE OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_MATH OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_DLIB OFF CACHE INTERNAL "" FORCE)
@@ -262,14 +260,8 @@ if (OCOS_ENABLE_SELECTED_OPLIST OR OCOS_BUILD_PRESET)
   endif()
 endif()
 
-set(_OCOS_EXCEPTIONS_REQUIRED OFF)
-if (OCOS_ENABLE_GPT2_TOKENIZER OR
-    OCOS_ENABLE_WORDPIECE_TOKENIZER OR
-    OCOS_ENABLE_BLINGFIRE OR
-    OCOS_ENABLE_SPM_TOKENIZER OR
-    (OCOS_ENABLE_CV2 OR OCOS_ENABLE_OPENCV_CODECS OR OCOS_ENABLE_VISION))
-    set(_OCOS_EXCEPTIONS_REQUIRED ON)
-endif()
+# The always-available English G2P helper uses exceptions internally.
+set(_OCOS_EXCEPTIONS_REQUIRED ON)
 
 # Special case an embedded build with ORT exceptions disabled but custom ops that require exceptions.
 # Allow using an override so we can do a direct build of ort-ext in a CI without having to embed it in an ORT build.
@@ -496,20 +488,13 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND TARGET_SRC ${blingfire_TARGET_SRC})
 endif()
 
-if(OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
-  if(NOT OCOS_ENABLE_CPP_EXCEPTIONS)
-    message(FATAL_ERROR "English G2P requires C++ exceptions.")
-  endif()
-  include(pcre2)
-  include(utf8proc)
-  file(GLOB g2p_TARGET_SRC "operators/tokenizer/g2p_english/*.cc" "operators/tokenizer/g2p_english/*.h")
-  list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
-endif()
+include(pcre2)
+include(utf8proc)
+file(GLOB g2p_TARGET_SRC "operators/tokenizer/g2p_english/*.cc" "operators/tokenizer/g2p_english/*.h")
+list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
 
-if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
-  message(STATUS "Fetch json")
-  include(json)
-endif()
+message(STATUS "Fetch json")
+include(json)
 
 if(_HAS_TOKENIZER)
   message(STATUS "Tokenizer needed.")
@@ -669,11 +654,8 @@ if(OCOS_ENABLE_GPT2_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_GPT2_TOKENIZER)
 endif()
 
-if(OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
-  list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_ENGLISHG2P_TOKENIZER)
-  target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
-  list(APPEND ocos_libraries pcre2-8-static utf8proc)
-endif()
+target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
+list(APPEND ocos_libraries pcre2-8-static utf8proc)
 
 if(OCOS_ENABLE_TRIE_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_TRIE_TOKENIZER)
@@ -700,9 +682,7 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND ocos_libraries bingfirtinydll_static)
 endif()
 
-if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
-  target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
-endif()
+target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
 
 # If building a shared library we can't throw an internal exception type across the library boundary as the type
 # will be unknown. Set a compile definition so the code can adjust to the build type.
