@@ -107,6 +107,7 @@ TEST(ImagePixelsTest, FormatsStrideAlphaAndOwnership) {
   EXPECT_EQ(Decode(images.get()), rgb);
 }
 
+#if OCOS_ENABLE_IMAGE_CODECS
 TEST(ImagePixelsTest, MatchesEncodedImagesThroughProcessors) {
   const char* paths[] = {"data/processor/exceltable.png", "data/processor/australia.jpg"};
   for (const char* path : paths) {
@@ -126,6 +127,20 @@ TEST(ImagePixelsTest, MatchesEncodedImagesThroughProcessors) {
     }
   }
 }
+#else
+TEST(ImagePixelsTest, RunsFullProcessorPipelinesWhenCodecsDisabled) {
+  const std::vector<uint8_t> rgb{1, 2, 3, 10, 20, 30, 40, 50, 60, 100, 150, 200, 7, 8, 9, 250, 251, 252};
+  for (const char* config : {"data/processor/clip_image.json", "data/processor/pad_to_square.json"}) {
+    const auto expected = Preprocess(FromPixels(rgb, 3, 2, 9, "RGB8").get(), config);
+    ASSERT_FALSE(expected.empty()) << config;
+    for (const char* format : {"RGBA8", "BGRA8"}) {
+      const size_t stride = 3 * Channels(format) + 5;
+      auto images = FromPixels(Pack(rgb, 3, 2, format, stride), 3, 2, stride, format);
+      EXPECT_EQ(Preprocess(images.get(), config), expected) << config << " format " << format;
+    }
+  }
+}
+#endif  // OCOS_ENABLE_IMAGE_CODECS
 
 TEST(ImagePixelsTest, BatchOrderAndWorkflowWithoutDecode) {
   const std::vector<uint8_t> first{1, 2, 3, 4, 5, 6};
