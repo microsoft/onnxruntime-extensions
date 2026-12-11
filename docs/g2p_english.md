@@ -6,7 +6,7 @@ insertion, inference-length chunking, truncation, or preprocessor/GenAI integrat
 
 ## Building and calling the core
 
-Enable `OCOS_ENABLE_ENGLISH_G2P=ON` in the normal Extensions build. The sources
+Enable `OCOS_ENABLE_ENGLISHG2P_TOKENIZER=ON` in the normal Extensions build. The sources
 are part of `ocos_operators` and its normal `ortcustomops` /
 `onnxruntime_extensions` dependency chain; there is no separate G2P library.
 The option is off by default and participates in the existing operator presets.
@@ -110,7 +110,7 @@ Generate assets and reference fixtures under the normal test data tree:
 
 The fixture generator is test-only. Once data exists, running the native tests
 does not require Python or the export toolchain. Configure with
-`OCOS_ENABLE_ENGLISH_G2P=ON`, `OCOS_ENABLE_CTEST=ON`, and a matching test runtime
+`OCOS_ENABLE_ENGLISHG2P_TOKENIZER=ON`, `OCOS_ENABLE_CTEST=ON`, and a matching test runtime
 through `ONNXRUNTIME_LIB_DIR` or the existing `onnxruntime` target:
 
 ```powershell

@@ -178,7 +178,7 @@ else()
   find_library(ONNXRUNTIME onnxruntime HINTS "${ONNXRUNTIME_LIB_DIR}")
 endif()
 
-if(OCOS_ENABLE_ENGLISH_G2P)
+if(OCOS_ENABLE_ENGLISHG2P_TOKENIZER)
   block()
     if(TARGET onnxruntime)
       set(g2p_test_runtime onnxruntime)
