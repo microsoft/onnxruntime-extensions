@@ -494,10 +494,21 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND TARGET_SRC ${blingfire_TARGET_SRC})
 endif()
 
-if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER)
-  message(STATUS "Fetch json")
-  include(json)
+include(pcre2)
+include(utf8proc)
+file(GLOB g2p_TARGET_SRC "operators/tokenizer/g2p_english/*.cc" "operators/tokenizer/g2p_english/*.h")
+list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
+
+# G2P contains its exceptions at Init/Compute; do not change other operators' exception settings.
+if(MSVC)
+  set(g2p_compile_options /EHsc /U_HAS_EXCEPTIONS)
+else()
+  set(g2p_compile_options -fexceptions -funwind-tables -fasynchronous-unwind-tables)
 endif()
+set_property(SOURCE ${g2p_TARGET_SRC} APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
+
+message(STATUS "Fetch json")
+include(json)
 
 if(_HAS_TOKENIZER)
   message(STATUS "Tokenizer needed.")
@@ -658,6 +669,9 @@ if(OCOS_ENABLE_GPT2_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_GPT2_TOKENIZER)
 endif()
 
+target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
+list(APPEND ocos_libraries pcre2-8-static utf8proc)
+
 if(OCOS_ENABLE_TRIE_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_TRIE_TOKENIZER)
 endif()
@@ -683,9 +697,7 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND ocos_libraries bingfirtinydll_static)
 endif()
 
-if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER)
-  target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
-endif()
+target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
 
 # If building a shared library we can't throw an internal exception type across the library boundary as the type
 # will be unknown. Set a compile definition so the code can adjust to the build type.

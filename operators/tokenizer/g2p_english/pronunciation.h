@@ -1,0 +1,65 @@
+// Copyright (c) Microsoft Corporation. All rights reserved.
+// Licensed under the MIT License.
+// Pronunciation behavior follows Misaki, licensed under Apache-2.0.
+
+#pragma once
+
+#include "text.h"
+
+namespace ort_extensions::english_g2p {
+
+inline constexpr View Vowels = U"AIOQWYaiu\u00e6\u0251\u0252\u0254\u0259\u025b\u025c\u026a\u028a\u028c\u1d7b";
+inline constexpr View Consonants = U"bdfhjklmnpstvwz\u00f0\u014b\u0261\u0279\u027e\u0283\u0292\u02a4\u02a7\u03b8";
+inline constexpr View Punctuation = U";:,.!?\u2014\u2026\"\u201c\u201d";
+inline constexpr View NonQuotePunctuation = U";:,.!?\u2014\u2026";
+inline constexpr View Junk = U"',-._\u2018\u2019/";
+
+struct Token {
+  Text text, tag, whitespace;
+  std::optional<Text> phonemes;
+  bool is_head = true;
+  std::optional<Text> alias;
+  std::optional<double> stress;
+  std::optional<Text> currency;
+  Text num_flags;
+  bool prespace = false;
+  std::optional<int> source_rating;
+  std::optional<int> rating;
+};
+
+struct Context {
+  std::optional<bool> following_vowel;
+  bool following_to = false;
+};
+struct Pronunciation {
+  std::optional<Text> phonemes;
+  std::optional<int> rating;
+};
+
+std::optional<Text> Stress(std::optional<Text> phonemes, std::optional<double> stress);
+
+class Pronouncer {
+ public:
+  Pronouncer(const std::filesystem::path& directory, const Unicode& unicode, bool british);
+  Pronunciation operator()(const Token& token, const Context& context) const;
+
+ private:
+  std::unordered_map<Text, Json> ReadDictionary(const std::filesystem::path& path) const;
+  bool Known(View word) const;
+  Pronunciation Letters(View word) const;
+  Pronunciation Lookup(Text word, Text tag, std::optional<double> stress, const Context* context) const;
+  Pronunciation Special(View word, View tag, std::optional<double> stress, const Context& context) const;
+  Pronunciation Word(Text word, View tag, std::optional<double> stress, const Context& context) const;
+  Pronunciation Stem(View word, View tag, std::optional<double> stress, const Context* context, int suffix) const;
+  std::optional<Text> Inflect(std::optional<Text> base, int suffix) const;
+  Pronunciation Number(Text word, const Token& token) const;
+  Text Cardinal(View digits) const;
+  Text Ordinal(View digits) const;
+  Text Year(View digits) const;
+  const Unicode& unicode_;
+  bool british_;
+  std::unordered_map<Text, Json> gold_, silver_;
+  std::vector<Text> small_, scales_;
+};
+
+}  // namespace ort_extensions::english_g2p

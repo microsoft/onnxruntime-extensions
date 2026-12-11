@@ -5,6 +5,56 @@
       "component": {
         "type": "git",
         "git": {
+          "commitHash": "fba1236595f2d2bf21d414ba6e57d25256afada3",
+          "repositoryUrl": "https://github.com/hexgrad/misaki.git"
+        },
+        "comments": "Native English G2P behavior and optional offline reference resources."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
+          "commitHash": "92bd042502668c305bccd938d6e9c5997dcd463d",
+          "repositoryUrl": "https://github.com/explosion/spaCy.git"
+        },
+        "comments": "spaCy 3.8.5 tokenizer behavior and exported English POS model."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
+          "commitHash": "037c264eb7fc607387025f5dc6f68d738c972405",
+          "repositoryUrl": "https://github.com/explosion/thinc.git"
+        },
+        "comments": "Thinc 8.3.6 hashing and POS model export."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
+          "commitHash": "6ae58beca071f13ccfed31d03b3f479ab520639b",
+          "repositoryUrl": "https://github.com/PCRE2Project/pcre2.git"
+        },
+        "comments": "PCRE2 10.44, optional English G2P only."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
+          "commitHash": "1cb28a66ca79a0845e99433fd1056257456cef8b",
+          "repositoryUrl": "https://github.com/JuliaStrings/utf8proc.git"
+        },
+        "comments": "utf8proc 2.8.0 / Unicode 15.0, optional English G2P only."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
           "commitHash": "8f5c79cb63f09ef1302e85081093a3fe4da1bc7d",
           "repositoryUrl": "https://github.com/microsoft/onnxruntime.git"
         },

@@ -178,6 +178,39 @@ else()
   find_library(ONNXRUNTIME onnxruntime HINTS "${ONNXRUNTIME_LIB_DIR}")
 endif()
 
+if((TARGET onnxruntime OR ONNXRUNTIME) AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/manifest.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/us.fixtures.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/gb.fixtures.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/frontend.fixtures.json")
+  block()
+    if(TARGET onnxruntime)
+      set(g2p_test_runtime onnxruntime)
+    elseif(ONNXRUNTIME)
+      set(g2p_test_runtime ${ONNXRUNTIME})
+    endif()
+    add_test_target(TARGET g2p_english_test
+      TEST_SOURCES "${TEST_SRC_DIR}/g2p_english/test_english_g2p.cc"
+      LIBRARIES ortcustomops ${g2p_test_runtime} pcre2-8-static utf8proc
+      TEST_DATA_DIRECTORIES ${TEST_SRC_DIR}/data)
+    target_include_directories(g2p_english_test PRIVATE
+      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english")
+    target_compile_definitions(g2p_english_test PRIVATE PCRE2_STATIC)
+    target_compile_options(g2p_english_test PRIVATE ${g2p_compile_options})
+    if(WIN32)
+      if(TARGET onnxruntime)
+        set(g2p_runtime_dll "$<TARGET_FILE:onnxruntime>")
+      else()
+        set(g2p_runtime_dll "${ONNXRUNTIME_LIB_DIR}/onnxruntime.dll")
+      endif()
+      add_custom_command(TARGET g2p_english_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${g2p_runtime_dll}" "$<TARGET_FILE_DIR:g2p_english_test>")
+    endif()
+  endblock()
+else()
+  message(STATUS "English G2P parity tests require prepared test/data/g2p_english data and a test ONNX Runtime library.")
+endif()
+
 if (OCOS_BUILD_SHARED_LIB)
   if("${ONNXRUNTIME}" STREQUAL "ONNXRUNTIME-NOTFOUND")
     message(WARNING "The prebuilt onnxruntime library was not found, extensions_test will be skipped.")

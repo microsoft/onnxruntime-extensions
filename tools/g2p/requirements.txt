@@ -1,0 +1,12 @@
+spacy==3.8.5
+thinc==8.3.6
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+numpy==2.2.4
+regex==2024.11.6
+num2words==0.5.14
+addict==2.4.0
+torch==2.8.0
+transformers==4.51.3
+onnx==1.17.0
+onnxruntime==1.22.0
+typer==0.15.2
