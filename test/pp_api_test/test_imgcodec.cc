@@ -5,6 +5,8 @@
 #include <tuple>
 #include <fstream>
 #include <filesystem>
+#include <cstdlib>
+#include <memory>
 
 #include "gtest/gtest.h"
 #include "shared/api/c_api_utils.hpp"
@@ -14,6 +16,8 @@
 
 
 using namespace ort_extensions;
+
+#if OCOS_ENABLE_IMAGE_CODECS
 
 TEST(ImgDecoderTest, TestPngEncoderDecoder) {
   ort_extensions::DecodeImage image_decoder;
@@ -63,7 +67,8 @@ TEST(ImgDecoderTest, TestPngEncoderDecoder) {
     image_encoder.EncodePng(out_tensor.Data(), false, width, height, &encodeOutputBuffer, &encodeSize);
   }
 
-  ASSERT_NE(encodeOutputBuffer, nullptr);
+  std::unique_ptr<uint8_t, decltype(&std::free)> encoded_output(encodeOutputBuffer, &std::free);
+  ASSERT_NE(encoded_output, nullptr);
 }
 
 TEST(ImageDecoderTest, TestJpegEncoderDecoder) {
@@ -156,7 +161,8 @@ TEST(ImageDecoderTest, TestJpegEncoderDecoder) {
     image_encoder.EncodeJpg(out_tensor.Data(), false, width, height, &encodeOutputBuffer, &encodeSize);
   }
 
-  ASSERT_NE(encodeOutputBuffer, nullptr);
+  std::unique_ptr<uint8_t, decltype(&std::free)> encoded_output(encodeOutputBuffer, &std::free);
+  ASSERT_NE(encoded_output, nullptr);
 }
 
 #if OCOS_ENABLE_VENDOR_IMAGE_CODECS
@@ -417,3 +423,38 @@ TEST(ImageDecoderTest, TestEncodeImageInvalidAndOverflowingDimensionsRejected) {
   EXPECT_EQ(raw_encoder.EncodePng(nullptr, raw_encoder.pngSupportsBgr(), 4, 3, &out_buf, &out_size).Code(),
             kOrtxErrorInvalidArgument);
 }
+
+#else
+
+TEST(ImageDecoderTest, DisabledCodecsRejectEncodedImagesAndEncoding) {
+  ort_extensions::DecodeImage decoder;
+  ASSERT_TRUE(decoder.Init(std::unordered_map<std::string, std::variant<std::string>>()).IsOk());
+
+  uint8_t png_signature[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+  ortc::Tensor<uint8_t> encoded_in({static_cast<int64_t>(sizeof(png_signature))}, png_signature);
+  ortc::Tensor<uint8_t> decoded_out{&CppAllocator::Instance()};
+  const OrtxStatus dec_status = decoder.Compute(encoded_in, decoded_out);
+  EXPECT_EQ(dec_status.Code(), kOrtxErrorInvalidArgument);
+  EXPECT_NE(std::string(dec_status.Message()).find("OCOS_ENABLE_IMAGE_CODECS=OFF"), std::string::npos);
+
+  uint8_t pixels[3 * 4 * 3]{};
+  for (const char* ext : {".png", ".jpg"}) {
+    for (const char* clr : {"rgb", "bgr"}) {
+      ort_extensions::EncodeImage encoder;
+      std::unordered_map<std::string, std::variant<std::string>> attrs = {
+          {"file_extension", ext},
+          {"color_space", clr},
+      };
+      ASSERT_TRUE(encoder.Init(attrs).IsOk());
+      // Use max allowed dimensions (100 MP) with a small buffer to ensure codec-disabled
+      // Compute rejects immediately without allocating or converting pixel buffers.
+      ortc::Tensor<uint8_t> image_in({10000, 10000, 3}, pixels);
+      ortc::Tensor<uint8_t> encoded_out{&CppAllocator::Instance()};
+      const OrtxStatus enc_status = encoder.Compute(image_in, encoded_out);
+      EXPECT_EQ(enc_status.Code(), kOrtxErrorInvalidArgument);
+      EXPECT_NE(std::string(enc_status.Message()).find("OCOS_ENABLE_IMAGE_CODECS=OFF"), std::string::npos);
+    }
+  }
+}
+
+#endif

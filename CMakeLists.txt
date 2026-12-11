@@ -84,6 +84,7 @@ option(OCOS_ENABLE_BERT_TOKENIZER "Enable the BertTokenizer building" ON)
 option(OCOS_ENABLE_BLINGFIRE "Enable operators depending on the Blingfire library" ON)
 option(OCOS_ENABLE_MATH "Enable math tensor operators building" ON)
 option(OCOS_ENABLE_DLIB "Enable operators like Inverse depending on DLIB" ON)
+option(OCOS_ENABLE_IMAGE_CODECS "Enable image codecs (WIC/ImageIO or libpng/libjpeg) for encoded image input and output" ON)
 option(OCOS_ENABLE_VENDOR_IMAGE_CODECS "Enable and use vendor image codecs if supported over libpng & libjpeg" ON)
 option(OCOS_ENABLE_OPENCV_CODECS "Enable cv2 and vision operators that require opencv imgcodecs." OFF)
 option(OCOS_ENABLE_CV2 "Enable the operators in `operators/cv2`" OFF)
@@ -608,31 +609,44 @@ endif()
 
 if(OCOS_ENABLE_VISION)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_VISION)
-  set(_DEFAULT_CODEC_ENABLE ON)
-  if(OCOS_ENABLE_VENDOR_IMAGE_CODECS)
-    add_compile_definitions(OCOS_ENABLE_VENDOR_IMAGE_CODECS)
-    if(WIN32)
-      # Use WIC on Windows. Nothing to be done
-      set(_DEFAULT_CODEC_ENABLE OFF)
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
-      # Use ImageIO on Apple platforms
-      set(_DEFAULT_CODEC_ENABLE OFF)
-      set(_APPLE_FRAMEWORKS "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO" "-framework CoreServices")
-      if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        list(APPEND _APPLE_FRAMEWORKS "-framework MobileCoreServices")
+  set(_VISION_CODEC_DEFINITIONS)
+  if(OCOS_ENABLE_IMAGE_CODECS)
+    list(APPEND _VISION_CODEC_DEFINITIONS OCOS_ENABLE_IMAGE_CODECS)
+    set(_DEFAULT_CODEC_ENABLE ON)
+    if(OCOS_ENABLE_VENDOR_IMAGE_CODECS)
+      list(APPEND _VISION_CODEC_DEFINITIONS OCOS_ENABLE_VENDOR_IMAGE_CODECS)
+      if(WIN32)
+        # Use WIC on Windows. Nothing to be done
+        set(_DEFAULT_CODEC_ENABLE OFF)
+      elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # Use ImageIO on Apple platforms
+        set(_DEFAULT_CODEC_ENABLE OFF)
+        set(_APPLE_FRAMEWORKS "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO" "-framework CoreServices")
+        if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+          list(APPEND _APPLE_FRAMEWORKS "-framework MobileCoreServices")
+        endif()
+        target_link_libraries(ocos_operators PRIVATE ${_APPLE_FRAMEWORKS})
       endif()
-      target_link_libraries(ocos_operators PRIVATE ${_APPLE_FRAMEWORKS})
     endif()
-  endif()
 
-  if(_DEFAULT_CODEC_ENABLE)
-    if (NOT OCOS_ENABLE_DLIB)
-      message(FATAL_ERROR "Vision operators require DLIB to be enabled.") # for now, we need dlib for image processing
+    if(_DEFAULT_CODEC_ENABLE)
+      if (NOT OCOS_ENABLE_DLIB)
+        message(FATAL_ERROR "Vision operators require DLIB to be enabled.") # for now, we need dlib for image processing
+      endif()
+      include(ext_imgcodecs)  
+      target_include_directories(ocos_operators PUBLIC ${libPNG_SOURCE_DIR} ${libJPEG_SOURCE_DIR})
+      target_link_libraries(ocos_operators PUBLIC ${PNG_LIBRARY} ${JPEG_LIBRARY})
     endif()
-    include(ext_imgcodecs)  
-    target_include_directories(ocos_operators PUBLIC ${libPNG_SOURCE_DIR} ${libJPEG_SOURCE_DIR})
-    target_link_libraries(ocos_operators PUBLIC ${PNG_LIBRARY} ${JPEG_LIBRARY})
   endif()
+  file(GLOB _VISION_CODEC_SRCS
+    "${PROJECT_SOURCE_DIR}/operators/vision/*.cc"
+    "${PROJECT_SOURCE_DIR}/shared/api/image_processor.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/*image*.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/*imgcodec*.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/test_processor.cc"
+    "${PROJECT_SOURCE_DIR}/test/pp_api_test/test_runner_capi.cc"
+    "${PROJECT_SOURCE_DIR}/test/shared_test/test_ortops_vision.cc")
+  set_source_files_properties(${_VISION_CODEC_SRCS} PROPERTIES COMPILE_DEFINITIONS "${_VISION_CODEC_DEFINITIONS}")
 endif()
 
 if (OCOS_ENABLE_C_API)

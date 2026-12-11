@@ -20,6 +20,7 @@ inline bool IsValidEncodeImageSize(int64_t width, int64_t height) {
 }
 }  // namespace ort_extensions::internal
 
+#if OCOS_ENABLE_IMAGE_CODECS
 #if OCOS_ENABLE_VENDOR_IMAGE_CODECS
 #if _WIN32
 #include "image_encoder_win32.hpp"
@@ -30,6 +31,24 @@ inline bool IsValidEncodeImageSize(int64_t width, int64_t height) {
 #endif
 #else
 #include "image_encoder.hpp"
+#endif
+#else
+#include "op_def_struct.h"
+#include "ext_status.h"
+
+namespace ort_extensions::internal {
+struct EncodeImage {
+  OrtxStatus OnInit() { return {}; }
+  OrtxStatus EncodePng(const uint8_t*, bool, int32_t, int32_t, uint8_t**, size_t*) const {
+    return {kOrtxErrorInvalidArgument,
+            "[EncodeImage]: Image codecs are disabled in this build (OCOS_ENABLE_IMAGE_CODECS=OFF)."};
+  }
+  OrtxStatus EncodeJpg(const uint8_t*, bool, int32_t, int32_t, uint8_t**, size_t*) const {
+    return {kOrtxErrorInvalidArgument,
+            "[EncodeImage]: Image codecs are disabled in this build (OCOS_ENABLE_IMAGE_CODECS=OFF)."};
+  }
+};
+}  // namespace ort_extensions::internal
 #endif
 
 namespace ort_extensions {
@@ -103,6 +122,12 @@ struct EncodeImage: public internal::EncodeImage {
   }
 
   OrtxStatus Compute(const ortc::Tensor<uint8_t>& input, ortc::Tensor<uint8_t>& output) const{
+#if !OCOS_ENABLE_IMAGE_CODECS
+    (void)input;
+    (void)output;
+    return {kOrtxErrorInvalidArgument,
+            "[EncodeImage]: Image codecs are disabled in this build (OCOS_ENABLE_IMAGE_CODECS=OFF)."};
+#else
     const auto& dimensions = input.Shape();
     if (dimensions.size() != 3 || dimensions[2] != 3) {
       return {kOrtxErrorInvalidArgument, "[EncodeImage] requires rank 3 rgb input in channels last format."};
@@ -170,6 +195,7 @@ struct EncodeImage: public internal::EncodeImage {
     }
 
     return {};
+#endif
   }
 
  private:

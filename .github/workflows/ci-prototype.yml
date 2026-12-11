@@ -244,7 +244,10 @@ jobs:
         shell: cmd
         run: |
           call .\build.bat -DOCOS_ENABLE_C_API=ON "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
-          ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
+          ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure || exit /b 1
+          call .\build.bat -DOCOS_ENABLE_C_API=ON -DOCOS_ENABLE_IMAGE_CODECS=OFF "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
+          set "GTEST_FILTER=ImageDecoderTest.*:ProcessorTest.*"
+          ctest --test-dir out\Windows -C RelWithDebInfo -R pp_api_test --output-on-failure || exit /b 1
       - name: Build and test with the static Visual C++ runtime
         if: matrix.build == 'static CRT'
         shell: cmd
