@@ -408,6 +408,30 @@ class TestToolsAddPrePostProcessingToModel(unittest.TestCase):
 
         self.assertEqual(result[0][0], ref_output[0][0])
 
+    @unittest.skipIf(version.parse(ort.__version__) < version.parse("1.14"), "opset 18 requires ORT 1.14")
+    def test_split_without_explicit_sizes(self):
+        import onnx
+
+        for opset, width, sizes in [(16, 6, [2, 2, 2]), (18, 8, [3, 3, 2]), (18, "width", [3, 3, 2])]:
+            with self.subTest(opset=opset, width=width):
+                graph = onnx.parser.parse_graph(
+                    f"model (float[2,{width}] x) => (float[2,{width}] y) {{ y = Identity(x) }}"
+                )
+                model = onnx.helper.make_model_gen_version(graph, opset_imports=[onnx.helper.make_opsetid("", opset)])
+                pipeline = pre_post_processing.PrePostProcessor(onnx_opset=opset)
+                pipeline.add_post_processing([pre_post_processing.Split(num_outputs=3, axis=-1)])
+                result = pipeline.run(model)
+                onnx.checker.check_model(result, full_check=True)
+                if isinstance(width, int):
+                    self.assertEqual([o.type.tensor_type.shape.dim[-1].dim_value for o in result.graph.output], sizes)
+
+                x = np.arange(2 * sum(sizes), dtype=np.float32).reshape(2, -1)
+                session = ort.InferenceSession(result.SerializeToString(), providers=["CPUExecutionProvider"])
+                outputs = session.run(None, {"x": x})
+                self.assertEqual(len(outputs), len(sizes))
+                for actual, expected in zip(outputs, np.split(x, np.cumsum(sizes)[:-1], axis=-1)):
+                    np.testing.assert_array_equal(actual, expected)
+
     # Corner Case
     def test_debug_step(self):
         import onnx
