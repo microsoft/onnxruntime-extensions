@@ -999,6 +999,30 @@ class TestToolsAddPrePostProcessingToModel(unittest.TestCase):
                             print(msg + " key_points_have_conf=True")
                             self._run_nms_scaling_test(channels_last, num_classes, has_key_points, key_points_have_conf)
 
+    def test_squeeze_unsqueeze_axes(self):
+        import onnx
+
+        for step, shape, expected in [
+            (Squeeze(axes=[-2, 0]), [1, 2, 1, 3], [2, 3]),
+            (Unsqueeze(axes=[-1]), [2, 3], [2, 3, 1]),
+            (Unsqueeze(axes=[2, 0]), [2, 3], [1, 2, 1, 3]),
+        ]:
+            with self.subTest(step=step.name, expected=expected):
+                graph = onnx.helper.make_graph(
+                    [onnx.helper.make_node("Identity", ["x"], ["y"])], "identity",
+                    [onnx.helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, shape)],
+                    [onnx.helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, shape)],
+                )
+                model = onnx.helper.make_model_gen_version(graph, opset_imports=[onnx.helper.make_opsetid("", 16)])
+                pipeline = PrePostProcessor(onnx_opset=16)
+                pipeline.add_post_processing([step])
+                result = pipeline.run(model)
+                self.assertEqual([d.dim_value for d in result.graph.output[0].type.tensor_type.shape.dim], expected)
+                onnx.checker.check_model(result, full_check=True)
+                session = ort.InferenceSession(result.SerializeToString(), providers=["CPUExecutionProvider"])
+                x = np.arange(6, dtype=np.float32).reshape(shape)
+                np.testing.assert_array_equal(session.run(None, {"x": x})[0], x.reshape(expected))
+
     def test_FastestDet(self):
         # https://github.com/dog-qiuqiu/FastestDet
         # a minor fix is to accommodate output with yolo output format, including bounding box regression inside.

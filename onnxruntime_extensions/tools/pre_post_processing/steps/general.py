@@ -205,7 +205,8 @@ class Squeeze(Step):
                 if dim == '1':
                     axes.append(int(idx))
 
-        output_dims = [dim for idx, dim in enumerate(dims) if idx not in axes]
+        input_axes = {axis if axis >= 0 else axis + len(dims) for axis in axes}
+        output_dims = [dim for idx, dim in enumerate(dims) if idx not in input_axes]
         output_shape_str = ",".join(output_dims)
 
         axes_strs = [str(axis) for axis in axes]
@@ -304,7 +305,10 @@ class Unsqueeze(Step):
         input_type_str, input_shape_str = self._get_input_type_and_shape_strs(graph, 0)
         dims = input_shape_str.split(",")
 
-        for idx in self._axes:
+        # Unsqueeze axes refer to the final output shape, regardless of their order.
+        output_rank = len(dims) + len(self._axes)
+        output_axes = [axis if axis >= 0 else axis + output_rank for axis in self._axes]
+        for idx in sorted(output_axes):
             dims.insert(idx, "1")
 
         output_shape_str = ",".join(dims)
