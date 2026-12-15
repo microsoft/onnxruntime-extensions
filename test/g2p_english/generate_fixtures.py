@@ -7,16 +7,13 @@ import argparse
 import sys
 from pathlib import Path
 
-import torch
-
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from tools.g2p.prepare import (
-    MODELS,
+    DIALECTS,
     check_environment,
     feature_buckets,
-    load_fallback,
     load_nlp,
     reference_package,
     save,
@@ -47,6 +44,8 @@ def lexical_fixtures(nlp, embeddings, directory):
 
 
 def phoneme_fixtures(reference, nlp, embeddings, directory):
+    from g2p_reference.espeak import EspeakFallback
+
     corpus = [
         "",
         "Hello, world!",
@@ -87,22 +86,19 @@ def phoneme_fixtures(reference, nlp, embeddings, directory):
     )
     samples = [(text, None, True) for text in corpus]
     samples.extend([("waiting rated butter bottle.", "2.0", True), ("  I am here.  ", None, False)])
-    for dialect in MODELS:
-        model = load_fallback(dialect)
+    fallback_fixtures = []
+    for dialect in DIALECTS:
         g2p = reference.G2P.__new__(reference.G2P)
         g2p.british = dialect == "gb"
         g2p.nlp = nlp
         g2p.lexicon = reference.Lexicon(g2p.british)
         g2p.unk = "\u2753"
-        fallback = reference.FallbackNetwork.__new__(reference.FallbackNetwork)
-        fallback.model = model
-        fallback.device = torch.device("cpu")
-        fallback.grapheme_to_token = {c: i for i, c in enumerate(model.config.grapheme_chars)}
-        fallback.token_to_phoneme = {i: c for i, c in enumerate(model.config.phoneme_chars)}
+        fallback = EspeakFallback(british=g2p.british)
         g2p.fallback = fallback
         fixtures = []
         for text, version, preprocess in samples:
             g2p.version = version
+            fallback.version = version
             phonemes, tokens = g2p(text, preprocess=preprocess)
             records = []
             for token in tokens:
@@ -138,6 +134,15 @@ def phoneme_fixtures(reference, nlp, embeddings, directory):
                 }
             )
         save(directory / f"{dialect}.fixtures.json", fixtures)
+        for version in (None, "2.0"):
+            fallback.version = version
+            for word in ("quuxify", "zzyzx", "blorptastic", "foo/bar", "foo-bar", "foo.bar", "q" * 63, "..."):
+                token = reference.MToken(text=word, tag="", whitespace="")
+                phonemes, rating = fallback(token)
+                fallback_fixtures.append(
+                    {"word": word, "british": g2p.british, "version": version, "phonemes": phonemes, "rating": rating}
+                )
+    save(directory / "espeak.fixtures.json", fallback_fixtures)
 
 
 def main():

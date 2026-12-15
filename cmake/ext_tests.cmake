@@ -127,6 +127,8 @@ endfunction(add_test_target)
 
 # -- static test --
 file(GLOB static_TEST_SRC "${TEST_SRC_DIR}/static_test/*.cc")
+set_property(SOURCE "${TEST_SRC_DIR}/static_test/test_g2p_tokenizer.cc"
+  APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
 
 if(NOT OCOS_ENABLE_AUDIO)
   list(FILTER static_TEST_SRC EXCLUDE REGEX "test_nemo_mel")
@@ -180,6 +182,8 @@ endif()
 
 if((TARGET onnxruntime OR ONNXRUNTIME) AND
    EXISTS "${TEST_SRC_DIR}/data/g2p_english/manifest.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/espeak.json" AND
+   EXISTS "${TEST_SRC_DIR}/data/g2p_english/espeak.fixtures.json" AND
    EXISTS "${TEST_SRC_DIR}/data/g2p_english/us.fixtures.json" AND
    EXISTS "${TEST_SRC_DIR}/data/g2p_english/gb.fixtures.json" AND
    EXISTS "${TEST_SRC_DIR}/data/g2p_english/frontend.fixtures.json")
@@ -191,10 +195,11 @@ if((TARGET onnxruntime OR ONNXRUNTIME) AND
     endif()
     add_test_target(TARGET g2p_english_test
       TEST_SOURCES "${TEST_SRC_DIR}/g2p_english/test_english_g2p.cc"
+                   "${TEST_SRC_DIR}/g2p_english/pos_model.cc"
       LIBRARIES ortcustomops ${g2p_test_runtime} pcre2-8-static utf8proc
       TEST_DATA_DIRECTORIES ${TEST_SRC_DIR}/data)
     target_include_directories(g2p_english_test PRIVATE
-      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_english")
+      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_transformer")
     target_compile_definitions(g2p_english_test PRIVATE PCRE2_STATIC)
     target_compile_options(g2p_english_test PRIVATE ${g2p_compile_options})
     if(WIN32)

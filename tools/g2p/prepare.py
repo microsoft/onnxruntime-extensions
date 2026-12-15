@@ -4,6 +4,7 @@
 """Prepare pinned resources for the native Misaki English G2P tokenizer."""
 
 import argparse
+import ctypes
 import functools
 import hashlib
 import importlib.metadata
@@ -16,22 +17,17 @@ import unicodedata
 import urllib.request
 from pathlib import Path
 
+import espeakng_loader
 import numpy as np
 import onnx
 import onnxruntime as ort
 import spacy
-import torch
-from huggingface_hub import hf_hub_download
 from num2words import num2words
 from onnx import TensorProto, helper, numpy_helper
 from spacy import attrs
-from transformers import BartForConditionalGeneration
 
-MISAKI = "fba1236595f2d2bf21d414ba6e57d25256afada3"
-MODELS = {
-    "us": "a5631b285d18d59483c32c0c3379cb9fac924f4b",
-    "gb": "d8357d5067fa26a5c34134d6bbcf4bbf000c0ac8",
-}
+MISAKI = "e820629b96334db28227df37f280e4836d46fadb"
+DIALECTS = ("us", "gb")
 
 
 def save(path, data):
@@ -50,6 +46,7 @@ def download_reference(directory):
     for name in (
         "__init__.py",
         "en.py",
+        "espeak.py",
         "token.py",
         "data/__init__.py",
         "data/us_gold.json",
@@ -59,7 +56,8 @@ def download_reference(directory):
     ):
         fetch(f"{base}/misaki/{name}", root / name)
     for name, digest in {
-        "en.py": "a9c36c90a3fa6c6084e9042fd8e19f6049add4f1435d8fe5ca1b77f3529a98f4",
+        "en.py": "ddf67ad3bc4dd98143dcc9b6fbcde259b9d879d8b91684201cf0deeb07aa9910",
+        "espeak.py": "ebc39e807eeae7b99322109d8477aa16b605427f9cc852a4b1f6f72c45806a09",
         "token.py": "5ff6ce45da6766cdc1e3d5c91b0b2b093d912b8df6f2da327af56f88ad43f073",
         "__init__.py": "3ebbe9b05a7115f57ef4291eaea1fcc3d6a3ee3a78e19ce5436d855dfe483889",
     }.items():
@@ -330,112 +328,39 @@ def export_tokenizer(nlp, directory, embeddings):
         np.testing.assert_array_equal(predictions, expected)
 
 
-class BartEncoder(torch.nn.Module):
-    def __init__(self, bart):
-        super().__init__()
-        self.encoder = bart.model.encoder
-
-    def forward(self, input_ids):
-        return self.encoder(input_ids=input_ids, return_dict=False)[0]
-
-
-class BartDecoder(torch.nn.Module):
-    def __init__(self, bart):
-        super().__init__()
-        self.decoder = bart.model.decoder
-        self.projection = bart.lm_head
-        self.register_buffer("bias", bart.final_logits_bias)
-
-    def forward(self, input_ids, encoder_state):
-        state = self.decoder(
-            input_ids=input_ids, encoder_hidden_states=encoder_state, use_cache=False, return_dict=False
-        )[0]
-        return self.projection(state) + self.bias
-
-
-def load_fallback(dialect):
-    repo = f"PeterReid/graphemes_to_phonemes_en_{dialect}"
-    return (
-        BartForConditionalGeneration.from_pretrained(repo, revision=MODELS[dialect], attn_implementation="eager")
-        .cpu()
-        .eval()
+def prepare_espeak(directory):
+    library = Path(espeakng_loader.get_library_path())
+    data = Path(espeakng_loader.get_data_path())
+    bundle = directory / "espeak"
+    bundle.mkdir(exist_ok=True)
+    shutil.copyfile(library, bundle / library.name)
+    shutil.copytree(data, bundle / "espeak-ng-data", dirs_exist_ok=True)
+    handle = ctypes.CDLL(str(library))
+    handle.espeak_Info.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+    handle.espeak_Info.restype = ctypes.c_char_p
+    version = handle.espeak_Info(None).decode("utf-8")
+    fetch(
+        "https://raw.githubusercontent.com/espeak-ng/espeak-ng/4870adfa25b1a32b4361592f1be8a40337c58d6c/COPYING",
+        directory / "espeak.COPYING",
     )
-
-
-def export_fallback(dialect, directory):
-    repo = f"PeterReid/graphemes_to_phonemes_en_{dialect}"
-    model = load_fallback(dialect)
-    ids = torch.tensor([[1, 10, 11, 2]])
-    prefix = torch.tensor([[1, 9]])
-    with torch.no_grad():
-        state = BartEncoder(model)(ids)
-        torch.onnx.export(
-            BartEncoder(model),
-            (ids,),
-            str(directory / f"{dialect}.encoder.onnx"),
-            dynamo=False,
-            input_names=["input_ids"],
-            output_names=["encoder_state"],
-            opset_version=17,
-            dynamic_axes={"input_ids": {1: "letters"}, "encoder_state": {1: "letters"}},
-        )
-        torch.onnx.export(
-            BartDecoder(model),
-            (prefix, state),
-            str(directory / f"{dialect}.decoder.onnx"),
-            dynamo=False,
-            input_names=["input_ids", "encoder_state"],
-            output_names=["logits"],
-            opset_version=17,
-            dynamic_axes={"input_ids": {1: "phones"}, "encoder_state": {1: "letters"}, "logits": {1: "phones"}},
-        )
-    # Export resets the shared modules' train/eval state; reference generation must be deterministic.
-    model.eval()
-    config = {
-        "graphemes": model.config.grapheme_chars,
-        "phonemes": model.config.phoneme_chars,
-        "position_limit": model.config.max_position_embeddings,
-        "decoder_limit": model.generation_config.max_length + 1,
-        "start": model.generation_config.decoder_start_token_id,
-        "end": model.generation_config.eos_token_id,
-        "forced_end": model.generation_config.forced_eos_token_id,
-    }
-    save(directory / f"{dialect}.fallback.json", config)
-    encoder = ort.InferenceSession(str(directory / f"{dialect}.encoder.onnx"), providers=["CPUExecutionProvider"])
-    decoder = ort.InferenceSession(str(directory / f"{dialect}.decoder.onnx"), providers=["CPUExecutionProvider"])
-    characters = {c: i for i, c in enumerate(config["graphemes"])}
-    for word in ("quuxify", "zzyzx", " unknown", "q" * 62):
-        source = np.array([[1, *[characters.get(c, 3) for c in word], 2]], dtype=np.int64)
-        hidden = encoder.run(None, {"input_ids": source})[0]
-        generated = [config["start"]]
-        while len(generated) < config["decoder_limit"]:
-            prediction = decoder.run(
-                None, {"input_ids": np.array([generated], dtype=np.int64), "encoder_state": hidden}
-            )[0]
-            next_id = (
-                config["forced_end"]
-                if len(generated) + 1 == config["decoder_limit"]
-                else int(prediction[0, -1].argmax())
-            )
-            generated.append(next_id)
-            if next_id == config["end"]:
-                break
-        with torch.no_grad():
-            expected = model.generate(torch.from_numpy(source))[0].tolist()
-        if generated != expected:
-            raise ValueError(f"{dialect} fallback export differs for {word!r}")
-    shutil.copyfile(
-        hf_hub_download(repo, "README.md", revision=MODELS[dialect]), directory / f"{dialect}.model-card.md"
+    save(
+        directory / "espeak.json",
+        {
+            "library": f"espeak/{library.name}",
+            "data": "espeak/espeak-ng-data",
+            "version": version,
+            "loader": importlib.metadata.version("espeakng-loader"),
+        },
     )
-    return model
+    return version
 
 
 def check_environment():
     for package, version in (
         ("spacy", "3.8.5"),
         ("thinc", "8.3.6"),
-        ("torch", "2.8.0"),
-        ("transformers", "4.51.3"),
+        ("espeakng-loader", "0.2.4"),
+        ("phonemizer-fork", "3.3.2"),
         ("num2words", "0.5.14"),
         ("regex", "2024.11.6"),
     ):
@@ -443,7 +368,6 @@ def check_environment():
             raise RuntimeError(f"Expected {package} {version}; install tools/g2p/requirements.txt")
     if unicodedata.unidata_version != "15.0.0":
         raise RuntimeError("Use Python 3.12 (Unicode 15.0.0)")
-    torch.set_num_threads(1)
 
 
 def load_nlp():
@@ -465,8 +389,8 @@ def main():
     unicode_tables(directory)
     embeddings = export_tagger(nlp, directory)
     export_tokenizer(nlp, directory, embeddings)
-    for dialect in MODELS:
-        export_fallback(dialect, directory)
+    espeak_version = prepare_espeak(directory)
+    for dialect in DIALECTS:
         for kind in ("gold", "silver"):
             shutil.copyfile(
                 directory / "reference" / "data" / f"{dialect}_{kind}.json", directory / f"{dialect}.{kind}.json"
@@ -484,19 +408,19 @@ def main():
             raise RuntimeError(f"Cannot locate {package} {filename}")
         shutil.copyfile(distribution.locate_file(candidates[0]), directory / f"{package}.{filename}")
     files = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in directory.iterdir()
+        path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in directory.rglob("*")
         if path.is_file() and path.name != "manifest.json"
     }
     save(
         directory / "manifest.json",
         {
-            "schema": 1,
+            "schema": 2,
             "misaki": MISAKI,
             "spacy": "3.8.5",
             "english_model": "3.8.0",
             "unicode": unicodedata.unidata_version,
-            "fallbacks": MODELS,
+            "espeak": espeak_version,
             "sha256": files,
         },
     )

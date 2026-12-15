@@ -496,12 +496,14 @@ endif()
 
 include(pcre2)
 include(utf8proc)
-file(GLOB g2p_TARGET_SRC "operators/tokenizer/g2p_english/*.cc" "operators/tokenizer/g2p_english/*.h")
+file(GLOB g2p_TARGET_SRC CONFIGURE_DEPENDS
+  "operators/tokenizer/g2p_transformer/*.cc" "operators/tokenizer/g2p_transformer/*.h")
 list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
 
-# G2P contains its exceptions at Init/Compute; do not change other operators' exception settings.
+# G2P contains exceptions at its entrypoints; do not change other operators' exception settings.
 if(MSVC)
-  set(g2p_compile_options /EHsc /U_HAS_EXCEPTIONS)
+  # Keep the STL exception ABI consistent with the rest of the build.
+  set(g2p_compile_options /EHsc)
 else()
   set(g2p_compile_options -fexceptions -funwind-tables -fasynchronous-unwind-tables)
 endif()
@@ -669,7 +671,7 @@ if(OCOS_ENABLE_GPT2_TOKENIZER)
 endif()
 
 target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
-list(APPEND ocos_libraries pcre2-8-static utf8proc)
+list(APPEND ocos_libraries pcre2-8-static utf8proc ${CMAKE_DL_LIBS})
 
 if(OCOS_ENABLE_TRIE_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_TRIE_TOKENIZER)
@@ -727,6 +729,9 @@ target_compile_definitions(ocos_operators PRIVATE ${OCOS_COMPILE_DEFINITIONS})
 target_link_libraries(ocos_operators PRIVATE ${ocos_libraries})
 
 file(GLOB _TARGET_LIB_SRC "shared/lib/*.cc")
+set(g2p_api_SRC shared/api/g2p_tokenizer.cc shared/api/g2p_vocab_lookup.cc)
+list(APPEND _TARGET_LIB_SRC ${g2p_api_SRC})
+set_property(SOURCE ${g2p_api_SRC} APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
 
 if(OCOS_ENABLE_AUDIO)
   file(GLOB nemo_mel_SRC "shared/api/nemo_mel_*")

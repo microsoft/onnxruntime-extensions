@@ -19,10 +19,19 @@ General Public License.
 
 _____
 
-Optional English G2P
-====================
+G2P tokenizer
+=============
 
-Misaki fba1236595f2d2bf21d414ba6e57d25256afada3
+Kokoro
+https://github.com/hexgrad/kokoro
+https://huggingface.co/hexgrad/Kokoro-82M
+
+The vocabulary lookup follows Kokoro's model preprocessing, and the test
+configuration includes its vocabulary and context limits. Kokoro is licensed
+under Apache-2.0; the complete Apache License, Version 2.0 is reproduced later
+in this file.
+
+Misaki e820629b96334db28227df37f280e4836d46fadb
 https://github.com/hexgrad/misaki
 
 The English G2P pronunciation and token processing have been adapted to C++.
@@ -30,13 +39,16 @@ Misaki's dictionaries and pinned reference source are used by the optional
 offline resource preparation tool. Misaki is licensed under Apache-2.0;
 the complete Apache License, Version 2.0 is reproduced later in this file.
 
-PeterReid graphemes_to_phonemes_en_us / graphemes_to_phonemes_en_gb
-https://huggingface.co/PeterReid/graphemes_to_phonemes_en_us
-https://huggingface.co/PeterReid/graphemes_to_phonemes_en_gb
+eSpeak NG 1.52 and espeakng-loader 0.2.4
+https://github.com/espeak-ng/espeak-ng
+https://github.com/thewh1teagle/espeakng-loader
 
-These Apache-2.0 models are optionally downloaded and exported to ONNX during
-resource preparation. The resource bundle retains their model cards and source
-revisions. The complete Apache-2.0 license is reproduced later in this file.
+The English pronunciation fallback dynamically loads the external eSpeak NG
+native library. Resource preparation copies its platform binary and language
+data from espeakng-loader. eSpeak NG is GPL-3.0-or-later, not MIT. The prepared
+bundle includes espeak.COPYING with the complete GPL license. Redistributors
+must meet the applicable license and corresponding-source requirements;
+dynamic loading does not by itself remove these obligations.
 
 spaCy 3.8.5, Thinc 8.3.6, en_core_web_sm 3.8.0
 https://github.com/explosion/spaCy

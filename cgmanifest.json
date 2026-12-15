@@ -5,10 +5,31 @@
       "component": {
         "type": "git",
         "git": {
-          "commitHash": "fba1236595f2d2bf21d414ba6e57d25256afada3",
+          "commitHash": "e820629b96334db28227df37f280e4836d46fadb",
           "repositoryUrl": "https://github.com/hexgrad/misaki.git"
         },
         "comments": "Native English G2P behavior and optional offline reference resources."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
+          "commitHash": "4870adfa25b1a32b4361592f1be8a40337c58d6c",
+          "repositoryUrl": "https://github.com/espeak-ng/espeak-ng.git"
+        },
+        "comments": "eSpeak NG 1.52, external native English pronunciation fallback; GPL-3.0-or-later."
+      }
+    },
+    {
+      "component": {
+        "type": "other",
+        "other": {
+          "name": "espeakng-loader",
+          "version": "0.2.4",
+          "downloadUrl": "https://pypi.org/project/espeakng-loader/0.2.4/"
+        },
+        "comments": "Preparation-only platform library and language-data distribution."
       }
     },
     {

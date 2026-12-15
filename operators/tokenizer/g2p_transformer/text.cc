@@ -13,35 +13,6 @@
 
 namespace ort_extensions::english_g2p {
 
-Text FromUtf8(std::string_view value) {
-  Text result;
-  for (size_t offset = 0; offset < value.size();) {
-    utf8proc_int32_t c = 0;
-    const auto count = utf8proc_iterate(reinterpret_cast<const uint8_t*>(value.data() + offset),
-                                        static_cast<utf8proc_ssize_t>(value.size() - offset), &c);
-    if (count < 1) throw std::invalid_argument("English G2P: invalid UTF-8 at byte " + std::to_string(offset));
-    result.push_back(static_cast<char32_t>(c));
-    offset += static_cast<size_t>(count);
-  }
-  return result;
-}
-
-std::string ToUtf8(View value) {
-  std::string result;
-  for (auto c : value) {
-    std::array<uint8_t, 4> bytes{};
-    const auto count = utf8proc_encode_char(static_cast<int32_t>(c), bytes.data());
-    if (count < 1) throw std::invalid_argument("English G2P: invalid Unicode scalar");
-    result.append(reinterpret_cast<const char*>(bytes.data()), static_cast<size_t>(count));
-  }
-  return result;
-}
-
-Json LoadJson(const std::filesystem::path& path) {
-  std::ifstream file(path);
-  if (!file) throw std::ios_base::failure("English G2P: cannot read " + path.string());
-  return Json::parse(file);
-}
 bool Has(View characters, char32_t c) { return characters.find(c) != View::npos; }
 bool StartsWith(View value, View prefix) { return value.substr(0, prefix.size()) == prefix; }
 bool EndsWith(View value, View suffix) {

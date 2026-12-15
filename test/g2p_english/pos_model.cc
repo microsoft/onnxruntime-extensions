@@ -1,11 +1,11 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "runtime.h"
+#include "pos_model.h"
 
 #include <string>
 
-namespace ort_extensions::english_g2p {
+namespace ort_extensions::g2p_test {
 namespace {
 
 std::vector<int64_t> Dimensions(const Runtime& runtime, const OrtTensorTypeAndShapeInfo* info) {
@@ -32,7 +32,7 @@ Runtime::Runtime(const OrtApi& api)
 void Runtime::Check(OrtStatus* status) const {
   if (!status) return;
   OrtHandle<OrtStatus> owner(status, api_.ReleaseStatus);
-  throw InferenceError(api_.GetErrorCode(status), api_.GetErrorMessage(status));
+  throw std::runtime_error(api_.GetErrorMessage(status));
 }
 
 Tensor::Tensor(const Runtime& runtime, void* data, size_t bytes, const std::vector<int64_t>& shape,
@@ -117,4 +117,4 @@ Tensor Session::Run(const std::vector<const char*>& names, const std::vector<con
   return result;
 }
 
-}  // namespace ort_extensions::english_g2p
+}  // namespace ort_extensions::g2p_test

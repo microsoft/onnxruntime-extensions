@@ -13,19 +13,19 @@
 #include <unordered_map>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "g2p_common.h"
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 
 namespace ort_extensions::english_g2p {
 
-using Json = nlohmann::json;
+using g2p::FromUtf8;
+using g2p::Json;
+using g2p::LoadJson;
+using g2p::ToUtf8;
 using Text = std::u32string;
 using View = std::u32string_view;
 
-Text FromUtf8(std::string_view value);
-std::string ToUtf8(View value);
-Json LoadJson(const std::filesystem::path& path);
 bool Has(View characters, char32_t c);
 bool StartsWith(View value, View prefix);
 bool EndsWith(View value, View suffix);

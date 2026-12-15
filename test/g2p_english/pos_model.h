@@ -2,24 +2,17 @@
 // Licensed under the MIT License.
 
 #pragma once
+// Test-only host inference; the Extensions library does not own ORT sessions.
 
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <vector>
 
+#include "g2p_common.h"
 #include <onnxruntime_c_api.h>
 
-namespace ort_extensions::english_g2p {
-
-class InferenceError : public std::runtime_error {
- public:
-  InferenceError(OrtErrorCode code, const char* message) : std::runtime_error(message), code_(code) {}
-  OrtErrorCode Code() const { return code_; }
-
- private:
-  OrtErrorCode code_;
-};
+namespace ort_extensions::g2p_test {
 
 template <typename T>
 using OrtHandle = std::unique_ptr<T, void(ORT_API_CALL*)(T*)>;
@@ -75,4 +68,4 @@ class Session {
   OrtHandle<OrtSession> session_;
 };
 
-}  // namespace ort_extensions::english_g2p
+}  // namespace ort_extensions::g2p_test

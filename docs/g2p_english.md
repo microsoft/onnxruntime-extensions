@@ -1,23 +1,30 @@
-# English G2P tokenizer
+# G2P tokenizer
 
-The English G2P core converts UTF-8 text into a phoneme string and ordered
-Misaki token records. It does not perform Kokoro vocabulary mapping, boundary
-insertion, inference-length chunking, truncation, or preprocessor/GenAI integration.
+`G2PTokenizer` prepares linguistic features and converts externally supplied
+POS results into a Kokoro input-ID tensor. It composes a language-specific
+transformer with a configuration-driven vocabulary lookup.
+English is the first supported language, using the existing Misaki-compatible
+linguistic implementation. There is no chunking, truncation, inference of
+Kokoro audio, or GenAI integration. Extensions does not create an ORT environment,
+own an ORT session, or execute model inference.
 
 ## Building and calling the core
 
-The English G2P helper is always included in the normal Extensions build.
-Its sources are part of `ocos_operators` and the normal `ortcustomops` /
-`onnxruntime_extensions` dependency chain; there is no separate G2P library or
-G2P-specific build selector. Operator presets do not remove this helper.
+The helper is always included in the normal Extensions build. Transformer
+sources in `operators/tokenizer/g2p_transformer` are part of `ocos_operators`.
+The wrapper and vocabulary lookup in `shared/api` are part of `ortcustomops` /
+`onnxruntime_extensions`, independently of the C-API build option. There is no
+separate G2P library or G2P-specific build selector. Operator presets do not
+remove this helper.
 
-An application initializes the helper only when it needs English G2P. Model
-files and runtime resources are needed for `Init`, not for building the library
-or using unrelated operators. Resources remain separately prepared files.
+An application initializes the helper only when it needs English G2P.
+Linguistic resources are needed for `Init`, not for building the library or
+using unrelated operators. The host separately loads and executes the exported
+POS model. The model file is not opened by Extensions initialization or preparation.
 
 The code requires C++17. Its sources enable exceptions locally, including when
 `OCOS_ENABLE_CPP_EXCEPTIONS=OFF` or the host ORT build disables exceptions.
-`Init` and `Compute` convert internal errors to `OrtxStatus`; existing operators'
+`Init`, `PreparePOSFeatures`, and `Compute` convert internal errors to `OrtxStatus`; existing operators'
 exception settings are unchanged.
 
 PCRE2 and utf8proc dependencies are configured through `cmake/externals`.
@@ -27,52 +34,149 @@ changes to the parent project's cache.
 Reused Unicode libraries must match Unicode 15.0.0; initialization reports an
 incompatible version explicitly.
 
-Include [ortx_g2p_english.h](../include/ortx_g2p_english.h). Initialize with the
-host's `OrtApi` and a prepared resource directory:
+Include [ortx_g2p_tokenizer.h](../include/ortx_g2p_tokenizer.h). Initialize with
+the language, prepared G2P resources, and the deployed checkpoint's
+local `config.json`. The configuration supplies `vocab`, `n_token`, and
+`plbert.max_position_embeddings`; no vocabulary IDs or vocabulary size are
+hardcoded.
 
 ```cpp
-// api is the host's const OrtApi&.
-ort_extensions::EnglishG2P tokenizer;
-ort_extensions::EnglishG2POptions options;
+#include "ortx_g2p_tokenizer.h"
+#include "c_api_utils.hpp"
+
+ort_extensions::G2PTokenizer tokenizer;
+ort_extensions::G2PTokenizerOptions options;
 options.british = false;
-auto status = tokenizer.Init(api, resource_directory, options);
+auto status = tokenizer.Init(ort_extensions::G2PLanguage::English,
+                             resource_directory, model_config_path, options);
 if (!status.IsOk()) {
   throw std::runtime_error(status.ToString());
 }
 
-ort_extensions::EnglishG2PResult result;
-status = tokenizer.Compute("The apple and the banana.", result);
+ort_extensions::G2PPreparedInput prepared;
+ortc::Tensor<int64_t> features(&ort_extensions::CppAllocator::Instance());
+status = tokenizer.PreparePOSFeatures("The apple and the banana.", prepared, features);
 if (!status.IsOk()) {
   throw std::runtime_error(status.ToString());
 }
 ```
 
-`Init` and `Compute` return `OrtxStatus`, including an error message on failure.
-An unsuccessful `Init` leaves a previously initialized tokenizer unchanged;
-an unsuccessful `Compute` clears the output rather than returning partial data.
-Concurrent `Compute` calls are supported after initialization; `Init` must not
-run concurrently with them.
+The host runs the matching `tagger.onnx` with `features` as its `int64[N, 6, 4]`
+input. This step belongs to the host's ORT pipeline, not Extensions.
+It then supplies CPU-readable `float32[N, 50]` scores:
 
-The host must keep its ORT API available for the tokenizer's lifetime. The core
-uses that API directly, with one owned environment and RAII-managed sessions
-per instance. It does not link another runtime library, initialize a process-global
-C++ API pointer, require Python during inference, or download files at runtime.
+```cpp
+// score_data is the host-owned float32 output buffer. Keep it alive through Compute.
+ortc::Tensor<float> scores({features.Shape()[0], 50}, score_data);
+ortc::Tensor<int64_t> input_ids(&ort_extensions::CppAllocator::Instance());
+status = tokenizer.Compute(prepared, scores, input_ids);
+if (!status.IsOk()) {
+  throw std::runtime_error(status.ToString());
+}
+// input_ids.Shape() is [1, M + 2]; input_ids.Data() contains the int64 IDs.
+```
+
+`N` counts linguistic tokens; `M` counts mapped phoneme IDs. For empty input,
+`PreparePOSFeatures` emits `[0, 6, 4]`: skip inference and pass either an unallocated scores
+tensor or an empty `[0, 50]` scores view to obtain `[0, 0]` IDs.
+
+`Init`, `PreparePOSFeatures`, and `Compute` return `OrtxStatus`, including an error message on failure.
+An unsuccessful `Init` leaves a previously initialized tokenizer unchanged;
+unsupported languages report an error rather than falling back to English.
+Each output tensor requires unallocated CPU storage with a live allocator.
+Reusing an already allocated tensor is rejected without changing its contents,
+because the existing eager tensor storage does not resize allocations.
+Discard tensor outputs on failure.
+
+`G2PPreparedInput` is move-only, opaque per-request state containing the original
+tokenization and annotation alignment information. It keeps its initialization
+resources alive without exposing English token structures to the host.
+Failed preparation clears this state. `Compute` rejects missing or moved-from
+state, state from an independently initialized tokenizer, and state invalidated
+by successful reinitialization. Failed reinitialization preserves existing state;
+moving the tokenizer also preserves it.
+
+The host must run the matching model on the features for that same request and
+preserve row order. `Compute` validates the score shape, data pointer, and finite
+values before pronunciation. It cannot verify the provenance of a same-shaped
+score buffer. Scores produced on a device must be made CPU-readable first.
+Prepared state is immutable during `Compute` and can be reused concurrently with
+separate output tensors. Concurrent preparation uses separate state/feature outputs.
+`Init` must not run concurrently with either stage.
+
+The result is an Extensions tensor, not an ORT `OrtValue`. A future GenAI
+preprocessor can allocate its ORT tensor and copy the data and shape using
+the same adaptation pattern as existing processors.
+
+No `OrtApi` argument, model session, or inference callback is needed by the
+Extensions helper. It does not require Python or download files at runtime.
 This is a native core interface, not a newly registered ONNX operator or C ABI.
+
+The intended future GenAI sequence is:
+
+```text
+Extensions PreparePOSFeatures -> GenAI-owned POS inference -> Extensions Compute
+```
+
+GenAI adapts the feature/output buffers to its ORT tensor representation and
+passes a scores view back. Linguistic preprocessing stays in Extensions; no
+GenAI processor implementation is part of this change.
 
 ## Reference and resources
 
 The reference configuration is Misaki source revision
-`fba1236595f2d2bf21d414ba6e57d25256afada3`, spaCy 3.8.5, Thinc 8.3.6,
+`e820629b96334db28227df37f280e4836d46fadb`, spaCy 3.8.5, Thinc 8.3.6,
 `en_core_web_sm` 3.8.0 (`trf=False`), and Unicode 15.0.0.
 US and British English are supported.
 
-The original learned POS network and pinned PeterReid neural OOV models execute
-through ORT. This is Misaki's default neural fallback, not Kokoro's explicitly
-supplied eSpeak fallback. Python callback preprocessors/fallbacks and spaCy's
-transformer configuration are not supported.
+The host executes the learned POS network through ORT. Unresolved words use native
+eSpeak NG, with Misaki's punctuation, stress, accent, and phoneme substitutions,
+matching Kokoro's usual English fallback. There is no pronunciation-network
+encoder, decoder, or neural-fallback export. Python callback preprocessors and
+spaCy's transformer configuration are not supported.
 
-Resource preparation uses Python 3.12 and downloads pinned upstream source and
-weights. It verifies source/Unicode checksums and exported model predictions.
+The reference revision precedes Misaki's addition of a default neural fallback;
+its linguistic rules and dictionaries are unchanged from the previous source
+pin. Fixtures explicitly supply Misaki's `EspeakFallback` from this revision.
+
+### eSpeak runtime
+
+Preparation uses `espeakng-loader==0.2.4` and `phonemizer-fork==3.3.2`. It copies
+the native eSpeak binary and language data into `espeak/` and writes the relative
+paths and engine version to `espeak.json`. Deploy these together with the other
+resources; the binary must match the application's OS and architecture.
+Neither Python nor the phonemizer Python package is required at runtime.
+Missing libraries, data, voices, or incompatible versions fail initialization
+explicitly. There is no alternative fallback silently selected on failure.
+
+The module is cached per resource location, and eSpeak voice selection and
+phonemization are serialized because its C API uses global state. US and British
+tokenizers can safely coexist. These calls produce phonemes, not audio.
+
+eSpeak NG is GPL-3.0-or-later. Redistributing or linking it requires meeting its
+license obligations, including corresponding-source requirements; using a
+separate shared library is not an automatic licensing exemption. The prepared
+bundle includes `espeak.COPYING`.
+
+### POS ONNX model
+
+`tagger.onnx` is 6,293,961 bytes (6.002 MiB), with 1,570,514 learned float32
+parameters. Input `features` is `int64[N, 6, 4]`: one row per token, six feature
+columns (`NORM`, `PREFIX`, `SUFFIX`, `SHAPE`, `SPACY`, `IS_SPACE`), and four hash
+buckets per column. Output `scores` is `float32[N, 50]`, with an argmax selecting
+the fine-grained POS label from `tokenizer.json`. These are classifier scores,
+not normalized probabilities.
+
+The 17 parameter-bearing layers are six hash embeddings, five maxout layers,
+five layer normalizations, and one output classifier. The five maxout/norm
+blocks consist of an initial projection plus four residual context blocks,
+with width 96. The exported graph has 167 ONNX nodes, including six `MatMul`
+nodes; graph-node count is not the neural-layer count. Python runs this small
+network through Thinc's NumPy/Cython backend, not PyTorch.
+
+Resource preparation uses Python 3.12 and downloads pinned upstream source.
+It exports the installed small spaCy model, verifies source/Unicode checksums
+and exported model predictions, and bundles the platform's native eSpeak data.
 The manifest records versions and output checksums.
 
 ```powershell
@@ -81,18 +185,47 @@ py -3.12 -m venv build_g2p\venv
 .\build_g2p\venv\Scripts\python.exe tools\g2p\prepare.py build_g2p\assets
 ```
 
-Deploy the JSON/ONNX resource files and accompanying licenses/model cards.
+Deploy the JSON resources, POS ONNX model, eSpeak bundle, and accompanying licenses.
 The reference source directory and original Unicode input file are preparation
 inputs rather than runtime dependencies.
 
-## Output
+## Components and output
+
+`G2PTokenizer::Init` selects and initializes both components:
+
+- `G2PTransformer` defines language-specific preparation and pronunciation interfaces.
+- `G2PTransformerEnglish` contains the English rules, POS feature/tag handling, and eSpeak fallback.
+- `G2PVocabLookup` loads the checkpoint configuration and produces the final
+  Extensions tensor. A different vocabulary table does not require another
+  lookup subclass.
+
+`PreparePOSFeatures` performs annotation preprocessing, lexical tokenization, exception
+regrouping, and POS feature hashing. `Compute` selects POS labels from the supplied scores,
+then continues annotation alignment, regrouping, pronunciation, and vocabulary
+lookup. The English transformer keeps complete Misaki token records internally. For
+the lookup input it follows Kokoro's token assembly: unset phonemes become
+empty strings, a token with trailing whitespace contributes one space, and
+outer whitespace is stripped. This is separate from the unchanged, complete
+Misaki output retained for internal parity testing.
+
+The lookup iterates Unicode code points, preserves configured IDs (including
+zero), and omits symbols absent from the vocabulary, matching Kokoro. It adds
+ID `0` at both ends and allocates an `int64` output of shape `[1, N + 2]`.
+The mapped IDs plus boundaries must fit the configured context length; for
+the standard 512-position checkpoint, 510 mapped content IDs are accepted and
+511 are rejected. The length check happens after unknown-symbol filtering.
+Empty or entirely unknown phoneme input produces `[0, 0]`. Malformed UTF-8
+is an error, not an unknown symbol.
+
+No separate G2P-only public entrypoint is retained. The former
+`EnglishG2P` API is replaced by `G2PTokenizer`.
 
 `Impl::Retokenize` mirrors Misaki's `G2P.retokenize()`. The separate
 `Frontend::Regroup` pass applies spaCy tokenizer exceptions.
 
-- `phonemes` is the complete UTF-8 string, including stress, punctuation, and
-  Misaki's whitespace behavior; no extra trimming is added.
-- `tokens` contains final merged/retokenized records. Each exposes `text`, `tag`,
+- The internal Misaki `phonemes` string includes stress, punctuation, and
+  Misaki's whitespace behavior.
+- Internal `tokens` contain final merged/retokenized records with `text`, `tag`,
   `whitespace`, optional `phonemes`, `start_ts`, `end_ts`, and `metadata`.
 - `metadata` represents Misaki's `_` dictionary: `is_head`, `alias`, `stress`,
   `currency`, `num_flags`, `prespace`, and `rating`. A separate top-level `rating`
@@ -104,9 +237,9 @@ Options support British pronunciation, disabling annotation preprocessing,
 the version-dependent phoneme substitutions (`version="2.0"`), and an unknown
 marker. Defaults match the pinned source.
 
-Inputs are assumed to fit the downstream model's single-pass phoneme limit.
-The core only enforces spaCy's 1,000,000 processed-character limit and the neural
-fallback's 64 input positions, including its two boundaries.
+Inputs must fit the downstream model's single-pass mapped-ID limit.
+The English transformer also enforces spaCy's 1,000,000 processed-character
+limit. There is no former pronunciation-network word-length limit.
 
 ## Tests
 
@@ -134,7 +267,14 @@ only when the prepared fixtures and test runtime exist; CMake reports missing
 prerequisites without blocking ordinary library builds or unrelated tests.
 Once configured, missing/corrupt resources fail explicitly.
 
-Checks cover both accents, all returned fields, all English tokenizer exceptions,
-POS features/tags, malformed input, initialization/error semantics, and concurrency.
-The ordinary `ocos_test` suite also checks the helper's uninitialized/error-output
-behavior without model files or a linked ONNX Runtime library.
+Checks cover both accents, all internal token fields, all English tokenizer
+exceptions, POS features/tags, malformed input, initialization/error semantics,
+and concurrency. The two-stage pipeline is also checked against IDs assembled
+from the independent reference token fixtures and a standard Kokoro vocabulary.
+Model execution lives in the test-only host implementation, not the library.
+Additional cases check interleaved requests, moved/stale/foreign prepared state,
+missing or malformed/nonfinite scores, empty-input inference skipping, and
+initialization from linguistic resources without the POS model file.
+The ordinary `ocos_test` suite checks vocabulary lookup, configuration changes,
+exact context limits, malformed input, and uninitialized use without model
+files or a linked ONNX Runtime library.

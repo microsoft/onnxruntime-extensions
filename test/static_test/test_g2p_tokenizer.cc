@@ -1,0 +1,134 @@
+// Copyright (c) Microsoft Corporation. All rights reserved.
+// Licensed under the MIT License.
+
+#include "ortx_g2p_tokenizer.h"
+#include "g2p_vocab_lookup.h"
+#include "c_api_utils.hpp"
+#include "gtest/gtest.h"
+
+#include <chrono>
+#include <fstream>
+
+namespace {
+
+using namespace ort_extensions;
+
+class G2PVocabLookupTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    config_ =
+        std::filesystem::temp_directory_path() /
+        ("ortx_g2p_vocab_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+  }
+  void TearDown() override { std::filesystem::remove(config_); }
+
+  void Write(std::string_view json) {
+    std::ofstream file(config_, std::ios::binary);
+    ASSERT_TRUE(file);
+    file << json;
+    ASSERT_TRUE(file);
+  }
+
+  std::filesystem::path config_;
+};
+
+TEST(G2PTokenizer, UninitializedComputeReportsErrorWithoutAllocatingOutput) {
+  G2PTokenizer tokenizer;
+  G2PPreparedInput prepared;
+  ortc::Tensor<int64_t> features(&CppAllocator::Instance());
+  EXPECT_EQ(tokenizer.PreparePOSFeatures("The apple.", prepared, features).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_FALSE(features);
+  ortc::Tensor<float> scores(&CppAllocator::Instance());
+  ortc::Tensor<int64_t> output(&CppAllocator::Instance());
+  const auto status = tokenizer.Compute(prepared, scores, output);
+  EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
+  EXPECT_STRNE(status.Message(), "");
+  EXPECT_FALSE(output);
+}
+
+TEST_F(G2PVocabLookupTest, MapsUnicodeSparseIdsAndFiltersOnlyUnknownSymbols) {
+  Write(R"({"vocab":{"h":50,"\u0259":83,"l":54,"\u02c8":156,"O":31," ":16,"!":5,"x":0},
+            "n_token":178,"plbert":{"max_position_embeddings":512}})");
+  G2PVocabLookup lookup;
+  auto status = lookup.Init(config_);
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  ortc::Tensor<int64_t> output(&CppAllocator::Instance());
+  status = lookup.Compute("h\xc9\x99l\xcb\x88O !x?", output);
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  const std::vector<int64_t> expected{0, 50, 83, 54, 156, 31, 16, 5, 0, 0};
+  EXPECT_EQ(output.Shape(), (std::vector<int64_t>{1, 10}));
+  EXPECT_EQ(output.Type(), ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
+  EXPECT_EQ(std::vector<int64_t>(output.Data(), output.Data() + expected.size()), expected);
+  EXPECT_EQ(lookup.Compute("h", output).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(std::vector<int64_t>(output.Data(), output.Data() + expected.size()), expected);
+}
+
+TEST_F(G2PVocabLookupTest, AppliesLimitAfterFilteringAndIncludesBothBoundaries) {
+  Write(R"({"vocab":{"a":7},"n_token":8,"plbert":{"max_position_embeddings":512}})");
+  G2PVocabLookup lookup;
+  ASSERT_TRUE(lookup.Init(config_).IsOk());
+  ortc::Tensor<int64_t> limit(&CppAllocator::Instance());
+  const auto status = lookup.Compute(std::string(510, 'a') + std::string(1000, '?'), limit);
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  EXPECT_EQ(limit.Shape(), (std::vector<int64_t>{1, 512}));
+  EXPECT_EQ(limit.Data()[0], 0);
+  EXPECT_EQ(limit.Data()[510], 7);
+  EXPECT_EQ(limit.Data()[511], 0);
+  ortc::Tensor<int64_t> too_long(&CppAllocator::Instance());
+  EXPECT_EQ(lookup.Compute(std::string(511, 'a'), too_long).Code(), kOrtxErrorOutOfRange);
+  EXPECT_FALSE(too_long);
+  for (const auto* text : {"", "???"}) {
+    ortc::Tensor<int64_t> empty(&CppAllocator::Instance());
+    ASSERT_TRUE(lookup.Compute(text, empty).IsOk());
+    EXPECT_EQ(empty.Shape(), (std::vector<int64_t>{1, 2}));
+    EXPECT_EQ(empty.Data()[0], 0);
+    EXPECT_EQ(empty.Data()[1], 0);
+  }
+}
+
+TEST_F(G2PVocabLookupTest, RejectsInvalidConfigurationAndPreservesPreviousVocabulary) {
+  Write(R"({"vocab":{"a":3},"n_token":8,"plbert":{"max_position_embeddings":3}})");
+  G2PVocabLookup lookup;
+  ASSERT_TRUE(lookup.Init(config_).IsOk());
+  for (const auto* invalid :
+       {R"({"vocab":{"ab":3},"n_token":8,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":{"a":8},"n_token":8,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":{"a":-1},"n_token":8,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":{"a":1.5},"n_token":8,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":[],"n_token":8,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":{},"n_token":0,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":{},"n_token":18446744073709551615,"plbert":{"max_position_embeddings":3}})",
+        R"({"vocab":{},"n_token":8,"plbert":{"max_position_embeddings":1}})", R"({"vocab":{}})", "{"}) {
+    SCOPED_TRACE(invalid);
+    Write(invalid);
+    const auto status = lookup.Init(config_);
+    EXPECT_FALSE(status.IsOk());
+    EXPECT_STRNE(status.Message(), "");
+    ortc::Tensor<int64_t> output(&CppAllocator::Instance());
+    ASSERT_TRUE(lookup.Compute("a", output).IsOk());
+    EXPECT_EQ(output.Data()[1], 3);
+  }
+  Write(R"({"vocab":{"a":6},"n_token":8,"plbert":{"max_position_embeddings":3}})");
+  ASSERT_TRUE(lookup.Init(config_).IsOk());
+  ortc::Tensor<int64_t> replaced(&CppAllocator::Instance());
+  ASSERT_TRUE(lookup.Compute("a", replaced).IsOk());
+  EXPECT_EQ(replaced.Data()[1], 6);
+}
+
+TEST_F(G2PVocabLookupTest, ReportsUninitializedAndMalformedUtf8Errors) {
+  G2PVocabLookup lookup;
+  ortc::Tensor<int64_t> uninitialized(&CppAllocator::Instance());
+  EXPECT_EQ(lookup.Compute("a", uninitialized).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_FALSE(uninitialized);
+  Write(R"({"vocab":{"a":3},"n_token":8,"plbert":{"max_position_embeddings":3}})");
+  ASSERT_TRUE(lookup.Init(config_).IsOk());
+  for (const auto& text : {std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3), std::string("\xf0\x9f", 2)}) {
+    ortc::Tensor<int64_t> output(&CppAllocator::Instance());
+    const auto status = lookup.Compute(text, output);
+    EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
+    EXPECT_STRNE(status.Message(), "");
+    EXPECT_FALSE(output);
+  }
+}
+
+}  // namespace

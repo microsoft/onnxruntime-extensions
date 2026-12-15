@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 // English G2P semantics adapted from hexgrad/Misaki (Apache-2.0).
 
-#include "ortx_g2p_english.h"
+#include "g2p_transformer_english.h"
 #include "frontend.h"
 #include "pronunciation.h"
+#include "espeak_fallback.h"
+#include "op_def_struct.h"
 
 #include <map>
 #include <ios>
@@ -22,8 +24,8 @@ using Feature = std::variant<double, Text>;
 
 std::filesystem::path CheckedDirectory(const std::filesystem::path& directory) {
   const auto manifest = LoadJson(directory / "manifest.json");
-  if (manifest.at("schema") != 1 || manifest.at("spacy") != "3.8.5" || manifest.at("english_model") != "3.8.0" ||
-      manifest.at("unicode") != "15.0.0" || manifest.at("misaki") != "fba1236595f2d2bf21d414ba6e57d25256afada3") {
+  if (manifest.at("schema") != 2 || manifest.at("spacy") != "3.8.5" || manifest.at("english_model") != "3.8.0" ||
+      manifest.at("unicode") != "15.0.0" || manifest.at("misaki") != "e820629b96334db28227df37f280e4836d46fadb") {
     throw std::invalid_argument("English G2P: incompatible resource manifest");
   }
   return directory;
@@ -151,54 +153,23 @@ EnglishG2PToken OutputToken(const Token& token) {
   return result;
 }
 
-template <typename Function>
-OrtxStatus WithStatus(Function&& function) {
-  try {
-    function();
-    return {};
-  } catch (const InferenceError& error) {
-    switch (error.Code()) {
-      case ORT_INVALID_ARGUMENT:
-        return {kOrtxErrorInvalidArgument, error.what()};
-      case ORT_NO_SUCHFILE:
-        return {kOrtxErrorInvalidFile, error.what()};
-      case ORT_INVALID_PROTOBUF:
-      case ORT_INVALID_GRAPH:
-        return {kOrtxErrorCorruptData, error.what()};
-      case ORT_NOT_IMPLEMENTED:
-        return {kOrtxErrorNotImplemented, error.what()};
-      default:
-        return {kOrtxErrorInternal, error.what()};
-    }
-  } catch (const Json::exception& error) {
-    return {kOrtxErrorCorruptData, error.what()};
-  } catch (const std::ios_base::failure& error) {
-    return {kOrtxErrorInvalidFile, error.what()};
-  } catch (const std::filesystem::filesystem_error& error) {
-    return {kOrtxErrorInvalidFile, error.what()};
-  } catch (const std::invalid_argument& error) {
-    return {kOrtxErrorInvalidArgument, error.what()};
-  } catch (const std::out_of_range& error) {
-    return {kOrtxErrorOutOfRange, error.what()};
-  } catch (const std::logic_error& error) {
-    return {kOrtxErrorInternal, error.what()};
-  } catch (const std::runtime_error& error) {
-    return {kOrtxErrorInternal, error.what()};
-  } catch (const std::bad_alloc& error) {
-    return {kOrtxErrorOutOfMemory, error.what()};
-  }
-}
-
 }  // namespace
 
-struct EnglishG2P::Impl {
-  Impl(const OrtApi& api, const std::filesystem::path& directory, EnglishG2POptions settings)
+struct G2PTransformerEnglish::Input final : G2PTransformer::PreparedInput {
+  explicit Input(const G2PTransformer* transformer) : PreparedInput(transformer) {}
+  std::shared_ptr<const void> initialization;
+  std::vector<Text> words;
+  std::map<size_t, Feature> annotations;
+  std::vector<LexicalToken> lexical;
+};
+
+struct G2PTransformerEnglish::Impl {
+  Impl(const std::filesystem::path& directory, G2PTokenizerOptions settings)
       : options(std::move(settings)),
         unicode(LoadJson(CheckedDirectory(directory) / "unicode.json")),
-        runtime(api),
-        frontend(runtime, directory, unicode),
+        frontend(directory, unicode),
         pronouncer(directory, unicode, options.british),
-        fallback(runtime, directory, options.british),
+        fallback(directory, options.british, options.version, unicode),
         subtokens(ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
                          U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
                          U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
@@ -392,7 +363,7 @@ struct EnglishG2P::Impl {
       }
       if (!token.phonemes) {
         token.phonemes = fallback.Pronounce(token.text);
-        token.rating = 1;
+        token.rating = 2;
       }
       context = Advance(context, token.phonemes, token);
       return;
@@ -437,30 +408,36 @@ struct EnglishG2P::Impl {
     }
     if (use_fallback) {
       tokens[0].phonemes = fallback.Pronounce(Merge(tokens, 0, tokens.size(), unicode).text);
-      tokens[0].source_rating = 1;
+      tokens[0].source_rating = 2;
       for (size_t i = 1; i < tokens.size(); ++i) {
         tokens[i].phonemes = U"";
-        tokens[i].source_rating = 1;
+        tokens[i].source_rating = 2;
       }
     } else
       Resolve(tokens, unicode);
   }
 
-  EnglishG2PResult Run(std::string_view input) const {
+  std::unique_ptr<Input> PreparePOSFeatures(const G2PTransformer* owner, std::string_view input) const {
+    auto prepared = std::make_unique<Input>(owner);
     auto text = FromUtf8(input);
-    std::vector<Text> words;
-    std::map<size_t, Feature> features;
-    if (options.preprocess) text = Preprocess(text, words, features);
+    if (options.preprocess) text = Preprocess(text, prepared->words, prepared->annotations);
     if (text.size() > 1000000) throw std::out_of_range("English G2P: exceeds spaCy's 1000000-character limit");
+    prepared->lexical = frontend.PreparePOSFeatures(text);
+    return prepared;
+  }
+
+  EnglishG2PResult Run(const Input& input, const ortc::Tensor<float>& pos_scores) const {
+    auto lexical_tokens = input.lexical;
+    frontend.ApplyTags(lexical_tokens, pos_scores);
     std::vector<Token> tokens;
-    for (const auto& lexical : frontend.Analyze(text)) {
+    for (const auto& lexical : lexical_tokens) {
       Token token;
       token.text = lexical.text;
       token.tag = lexical.tag;
       token.whitespace = lexical.whitespace;
       tokens.push_back(std::move(token));
     }
-    if (!features.empty()) Align(words, features, tokens);
+    if (!input.annotations.empty()) Align(input.words, input.annotations, tokens);
     std::vector<Token> folded;
     const auto unknown = FromUtf8(options.unknown);
     for (auto& token : tokens) {
@@ -485,31 +462,76 @@ struct EnglishG2P::Impl {
     return result;
   }
 
-  EnglishG2POptions options;
+  G2PTokenizerOptions options;
   Unicode unicode;
-  Runtime runtime;
   Frontend frontend;
   Pronouncer pronouncer;
-  NeuralFallback fallback;
+  EspeakFallback fallback;
   Regex links{R"(\[([^\]]+)\]\(([^\)]*)\))"};
   Regex subtokens;
 };
 
-EnglishG2P::EnglishG2P() = default;
-EnglishG2P::~EnglishG2P() = default;
-EnglishG2P::EnglishG2P(EnglishG2P&&) noexcept = default;
-EnglishG2P& EnglishG2P::operator=(EnglishG2P&&) noexcept = default;
-OrtxStatus EnglishG2P::Init(const OrtApi& api, const std::filesystem::path& directory, EnglishG2POptions options) {
-  return WithStatus([&] {
-    auto implementation = std::make_unique<Impl>(api, directory, std::move(options));
+G2PTransformerEnglish::G2PTransformerEnglish() = default;
+G2PTransformerEnglish::~G2PTransformerEnglish() = default;
+G2PTransformerEnglish::G2PTransformerEnglish(G2PTransformerEnglish&&) noexcept = default;
+G2PTransformerEnglish& G2PTransformerEnglish::operator=(G2PTransformerEnglish&&) noexcept = default;
+OrtxStatus G2PTransformerEnglish::Init(const std::filesystem::path& directory, G2PTokenizerOptions options) {
+  return g2p::WithStatus([&]() -> OrtxStatus {
+    auto implementation = std::make_shared<Impl>(directory, std::move(options));
     impl_ = std::move(implementation);
+    return {};
   });
 }
 
-OrtxStatus EnglishG2P::Compute(std::string_view text, EnglishG2PResult& result) const {
+OrtxStatus G2PTransformerEnglish::PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
+                                                     ortc::Tensor<int64_t>& pos_features) const {
+  prepared.reset();
+  if (pos_features) return {kOrtxErrorInvalidArgument, "English G2P: feature output must be unallocated"};
+  if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before PreparePOSFeatures"};
+  return g2p::WithStatus([&]() -> OrtxStatus {
+    auto input = impl_->PreparePOSFeatures(this, text);
+    input->initialization = impl_;
+    const auto features = impl_->frontend.Features(input->lexical);
+    auto* data = pos_features.Allocate({static_cast<int64_t>(input->lexical.size()), 6, 4});
+    if (!features.empty()) {
+      if (!data) return {kOrtxErrorOutOfMemory, "English G2P: feature tensor allocation failed"};
+      std::copy(features.begin(), features.end(), data);
+    }
+    prepared = std::move(input);
+    return {};
+  });
+}
+
+OrtxStatus G2PTransformerEnglish::Transform(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores,
+                                            EnglishG2PResult& result) const {
   result = {};
   if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before Compute"};
-  return WithStatus([&] { result = impl_->Run(text); });
+  if (prepared.owner != this)
+    return {kOrtxErrorInvalidArgument, "English G2P: prepared input belongs to a different transformer"};
+  const auto& input = static_cast<const Input&>(prepared);
+  if (input.initialization.get() != impl_.get())
+    return {kOrtxErrorInvalidArgument, "English G2P: prepared input belongs to a different initialization"};
+  return g2p::WithStatus([&]() -> OrtxStatus {
+    result = impl_->Run(input, pos_scores);
+    return {};
+  });
+}
+
+OrtxStatus G2PTransformerEnglish::Compute(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores,
+                                          std::string& phonemes) const {
+  phonemes.clear();
+  return g2p::WithStatus([&]() -> OrtxStatus {
+    EnglishG2PResult result;
+    auto status = Transform(prepared, pos_scores, result);
+    if (!status.IsOk()) return status;
+    Text assembled;
+    for (const auto& token : result.tokens) {
+      if (token.phonemes) assembled += FromUtf8(*token.phonemes);
+      if (!token.whitespace.empty()) assembled += U' ';
+    }
+    phonemes = ToUtf8(impl_->unicode.Trim(assembled));
+    return {};
+  });
 }
 
 }  // namespace ort_extensions

@@ -5,8 +5,8 @@ numpy==2.2.4
 regex==2024.11.6
 num2words==0.5.14
 addict==2.4.0
-torch==2.8.0
-transformers==4.51.3
+espeakng-loader==0.2.4
+phonemizer-fork==3.3.2
 onnx==1.17.0
 onnxruntime==1.22.0
 typer==0.15.2

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "text.h"
-#include "runtime.h"
+#include "ortx_g2p_tokenizer.h"
 
 namespace ort_extensions::english_g2p {
 
@@ -17,9 +17,10 @@ struct LexicalToken {
 
 class Frontend {
  public:
-  Frontend(const Runtime& runtime, const std::filesystem::path& directory, const Unicode& unicode);
-  std::vector<LexicalToken> Analyze(View text) const;
+  Frontend(const std::filesystem::path& directory, const Unicode& unicode);
+  std::vector<LexicalToken> PreparePOSFeatures(View text) const;
   std::vector<int64_t> Features(const std::vector<LexicalToken>& tokens) const;
+  void ApplyTags(std::vector<LexicalToken>& tokens, const Ort::Custom::Tensor<float>& scores) const;
 
  private:
   struct Exception {
@@ -32,24 +33,10 @@ class Frontend {
   void Regroup(std::vector<LexicalToken>& tokens) const;
   uint64_t StringId(View value) const;
   const Unicode& unicode_;
-  const Runtime& runtime_;
   Json config_;
   Regex prefix_, suffix_, infix_, url_;
   std::unordered_map<Text, std::vector<Exception>> exceptions_;
-  Session tagger_;
-};
-
-class NeuralFallback {
- public:
-  NeuralFallback(const Runtime& runtime, const std::filesystem::path& directory, bool british);
-  Text Pronounce(View word) const;
-
- private:
-  Json config_;
-  std::unordered_map<char32_t, int64_t> characters_;
-  Text alphabet_;
-  const Runtime& runtime_;
-  Session encoder_, decoder_;
+  std::vector<Text> labels_;
 };
 
 }  // namespace ort_extensions::english_g2p
