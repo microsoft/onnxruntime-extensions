@@ -12,6 +12,7 @@
 #include "ortx_cpp_helper.h"
 #include "shared/api/speech_extractor.h"
 #include "shared/api/gemma4_audio_features.hpp"
+#include "shared/api/speech_features.hpp"
 
 using namespace ort_extensions;
 
@@ -221,6 +222,42 @@ TEST(ExtractorTest, TestWhisperFeatureExtraction) {
   ASSERT_EQ(shape[0], 3);
   ASSERT_EQ(shape[1], 80);
   ASSERT_EQ(shape[2], 3000);
+}
+
+TEST(ExtractorTest, TestPhi4AudioRejectsSubFramePcm) {
+  const int64_t frame_length = 400;
+  const int64_t hop_length = 160;
+  const AttrDict stft_attrs{{"frame_length", frame_length}, {"hop_length", hop_length}, {"n_fft", int64_t{512}}};
+  SpeechFeatures stft;
+  ASSERT_TRUE(stft.Init(stft_attrs).IsOk());
+  Phi4AudioEmbed embed;
+  ASSERT_TRUE(embed
+                  .Init(AttrDict{{"stft_normal/frame_length", frame_length},
+                                 {"stft_normal/hop_length", hop_length},
+                                 {"stft_normal/n_fft", int64_t{512}},
+                                 {"logmel/n_fft", int64_t{512}},
+                                 {"logmel/n_mel", int64_t{80}}})
+                  .IsOk());
+  int64_t sample_rate = 16000;
+  ortc::Tensor<int64_t> sr({1}, &sample_rate);
+
+  for (int64_t length : {int64_t{0}, int64_t{1}, frame_length - hop_length, frame_length - 1}) {
+    SCOPED_TRACE(length);
+    std::vector<float> samples(static_cast<size_t>(length) + 1, 0.0f);
+    ortc::Tensor<float> pcm({1, length}, samples.data());
+    ortc::Tensor<float> spectrum(&CppAllocator::Instance());
+    EXPECT_EQ(stft.SpeechLibSTFTNorm(pcm, spectrum).Code(), kOrtxErrorInvalidArgument);
+    ortc::Tensor<float> features(&CppAllocator::Instance());
+    ortc::Tensor<bool> mask(&CppAllocator::Instance());
+    ortc::Tensor<int64_t> size(&CppAllocator::Instance());
+    EXPECT_EQ(embed.Compute(pcm, sr, features, mask, size).Code(), kOrtxErrorInvalidArgument);
+  }
+
+  std::vector<float> samples(static_cast<size_t>(frame_length), 0.0f);
+  ortc::Tensor<float> pcm({1, frame_length}, samples.data());
+  ortc::Tensor<float> spectrum(&CppAllocator::Instance());
+  auto status = stft.SpeechLibSTFTNorm(pcm, spectrum);
+  ASSERT_TRUE(status.IsOk()) << status.Message();
 }
 
 TEST(ExtractorTest, TestPhi4AudioFeatureExtraction) {

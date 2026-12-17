@@ -77,7 +77,7 @@ Text WordShape(View text, const Unicode& unicode) {
 
 Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicode)
     : unicode_(unicode),
-      config_(LoadJson(directory / "tokenizer.json")),
+      config_(G2PUtils::LoadJson(directory / "tokenizer.json")),
       prefix_(config_.at("prefix")),
       suffix_(config_.at("suffix")),
       infix_(config_.at("infix")),
@@ -91,9 +91,9 @@ Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicod
       throw std::invalid_argument("English G2P: invalid hash-embedding parameters");
     }
   }
-  for (const auto& label : config_.at("labels")) labels_.push_back(FromUtf8(label.get<std::string>()));
+  for (const auto& label : config_.at("labels")) labels_.push_back(G2PUtils::FromUtf8(label.get<std::string>()));
   for (const auto& entry : config_.at("rules").items()) {
-    auto split = Tokenize(FromUtf8(entry.key()), false);
+    auto split = Tokenize(G2PUtils::FromUtf8(entry.key()), false);
     if (split.empty()) continue;
     Exception rule;
     rule.key = entry.key();
@@ -103,11 +103,11 @@ Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicod
 }
 
 void Frontend::Emit(std::vector<LexicalToken>& tokens, View text, const Json* rule) const {
-  const auto bytes = ToUtf8(text);
+  const auto bytes = G2PUtils::ToUtf8(text);
   Text norm = unicode_.Lower(text);
   const auto found = config_.at("norms").find(std::to_string(HashBytes(bytes)));
-  if (found != config_.at("norms").end()) norm = FromUtf8(found->get<std::string>());
-  if (rule && !rule->at("norm").is_null()) norm = FromUtf8(rule->at("norm").get<std::string>());
+  if (found != config_.at("norms").end()) norm = G2PUtils::FromUtf8(found->get<std::string>());
+  if (rule && !rule->at("norm").is_null()) norm = G2PUtils::FromUtf8(rule->at("norm").get<std::string>());
   tokens.push_back({Text(text), std::move(norm), {}, {}});
 }
 
@@ -134,26 +134,28 @@ void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string span, bool
     if (right) suffixes.push_back(span.substr(span.size() - right));
     span = span.substr(left, span.size() - left - right);
   }
-  for (const auto& prefix : prefixes) Emit(tokens, FromUtf8(prefix));
+  for (const auto& prefix : prefixes) Emit(tokens, G2PUtils::FromUtf8(prefix));
   if (!span.empty()) {
     const auto url = url_.Find(span);
     if (special_cases && rules.contains(span)) {
-      for (const auto& token : rules.at(span)) Emit(tokens, FromUtf8(token.at("text").get<std::string>()), &token);
+      for (const auto& token : rules.at(span))
+        Emit(tokens, G2PUtils::FromUtf8(token.at("text").get<std::string>()), &token);
     } else if (url && url->begin == 0) {
-      Emit(tokens, FromUtf8(span));
+      Emit(tokens, G2PUtils::FromUtf8(span));
     } else {
       size_t start = 0;
       for (const auto& match : infix_.All(span)) {
         if (match.begin == 0) continue;
-        if (match.begin > start) Emit(tokens, FromUtf8(std::string_view(span).substr(start, match.begin - start)));
+        if (match.begin > start)
+          Emit(tokens, G2PUtils::FromUtf8(std::string_view(span).substr(start, match.begin - start)));
         if (match.end > match.begin)
-          Emit(tokens, FromUtf8(std::string_view(span).substr(match.begin, match.end - match.begin)));
+          Emit(tokens, G2PUtils::FromUtf8(std::string_view(span).substr(match.begin, match.end - match.begin)));
         start = match.end;
       }
-      if (start < span.size()) Emit(tokens, FromUtf8(std::string_view(span).substr(start)));
+      if (start < span.size()) Emit(tokens, G2PUtils::FromUtf8(std::string_view(span).substr(start)));
     }
   }
-  for (auto i = suffixes.rbegin(); i != suffixes.rend(); ++i) Emit(tokens, FromUtf8(*i));
+  for (auto i = suffixes.rbegin(); i != suffixes.rend(); ++i) Emit(tokens, G2PUtils::FromUtf8(*i));
 }
 
 std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) const {
@@ -167,7 +169,7 @@ std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) cons
       tokens.back().whitespace = U" ";
       ++start;
     }
-    if (offset > start) Segment(tokens, ToUtf8(text.substr(start, offset - start)), special_cases);
+    if (offset > start) Segment(tokens, G2PUtils::ToUtf8(text.substr(start, offset - start)), special_cases);
   }
   return tokens;
 }
@@ -206,14 +208,14 @@ void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
     const auto end = found->second;
     Text text;
     for (size_t j = i; j < end; ++j) text += tokens[j].text + (j + 1 < end ? tokens[j].whitespace : U"");
-    const auto rule = config_.at("rules").find(ToUtf8(text));
+    const auto rule = config_.at("rules").find(G2PUtils::ToUtf8(text));
     if (rule == config_.at("rules").end()) {
       while (i < end) result.push_back(std::move(tokens[i++]));
       continue;
     }
     size_t cursor = 0;
     for (const auto& item : *rule) {
-      const auto part = FromUtf8(item.at("text").get<std::string>());
+      const auto part = G2PUtils::FromUtf8(item.at("text").get<std::string>());
       Emit(result, part, &item);
       cursor += part.size();
       if (cursor < text.size() && text[cursor] == U' ') {
@@ -229,7 +231,7 @@ void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
 
 uint64_t Frontend::StringId(View value) const {
   if (value.empty()) return 0;
-  const auto bytes = ToUtf8(value);
+  const auto bytes = G2PUtils::ToUtf8(value);
   const auto reserved = config_.at("symbols").find(bytes);
   return reserved == config_.at("symbols").end() ? HashBytes(bytes) : reserved->get<uint64_t>();
 }

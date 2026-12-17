@@ -5,7 +5,7 @@
 
 #include "g2p_vocab_lookup.h"
 #include "op_def_struct.h"
-#include "tokenizer/g2p_transformer/g2p_common.h"
+#include "tokenizer/g2p_transformer/g2p_utils.h"
 #include "tokenizer/g2p_transformer/g2p_transformer_english.h"
 
 namespace ort_extensions {
@@ -32,7 +32,7 @@ G2PTokenizer& G2PTokenizer::operator=(G2PTokenizer&&) noexcept = default;
 
 OrtxStatus G2PTokenizer::Init(G2PLanguage language, const std::filesystem::path& g2p_resources,
                               const std::filesystem::path& model_config, G2PTokenizerOptions options) {
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     auto implementation = std::make_shared<Impl>();
     switch (language) {
       case G2PLanguage::English:
@@ -55,7 +55,7 @@ OrtxStatus G2PTokenizer::PreparePOSFeatures(std::string_view text, G2PPreparedIn
   prepared.impl_.reset();
   if (pos_features) return {kOrtxErrorInvalidArgument, "G2P tokenizer: feature output must be unallocated"};
   if (!impl_) return {kOrtxErrorInvalidArgument, "G2P tokenizer: Init must succeed before PreparePOSFeatures"};
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     auto input = std::make_unique<G2PPreparedInput::Impl>();
     input->owner = impl_;
     auto status = impl_->transformer->PreparePOSFeatures(text, input->input, pos_features);
@@ -73,7 +73,7 @@ OrtxStatus G2PTokenizer::Compute(const G2PPreparedInput& prepared, const ortc::T
   if (!prepared.impl_ || prepared.impl_->owner.get() != impl_.get())
     return {kOrtxErrorInvalidArgument,
             "G2P tokenizer: prepared input is missing or belongs to a different initialization"};
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     std::string phonemes;
     auto status = impl_->transformer->Compute(*prepared.impl_->input, pos_scores, phonemes);
     if (!status.IsOk()) return status;

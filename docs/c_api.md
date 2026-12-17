@@ -22,6 +22,28 @@ Most APIs accept raw data inputs such as audio, image compressed binary formats,
 
 **Image processing:** `OrtxCreateProcessor` can create an image processor object from a pre-defined workflow in JSON format to process image files into a tensor-like data type. An example code snippet can be found [here](../test/pp_api_test/test_processor.cc#L16).
 
+`OrtxLoadImages` and `OrtxCreateRawImages` take **encoded** image data. Applications that already hold
+decoded pixels can pass them with `OrtxCreateImagesFromPixels` instead of encoding them, then call
+`OrtxImagePreProcess` as usual:
+
+```c
+const void* data[] = {pixels};
+size_t size = row_stride * (height - 1) + width * 4;
+OrtxRawImages* images = NULL;
+extError_t err = OrtxCreateImagesFromPixels(&images, data, &size, &width, &height, &row_stride, "BGRA8", 1);
+```
+
+Each image is a top-down buffer of 8-bit pixels with a row stride in bytes, so rows can be padded.
+The format string names the byte order of every pixel in the batch: `"RGB8"`, `"RGBA8"` or `"BGRA8"`.
+Alpha is dropped without compositing, as the libpng decoder does: pass straight (unpremultiplied) or
+opaque pixels, and convert premultiplied ones first. The pixels are copied, so the caller can free
+them on return. Images are limited to 16384 pixels per side and 100 million
+pixels, the decoders' limits, and a batch to 512 MiB of RGB. The workflow must start with
+`DecodeImage`, which skips the codec for these images but keeps its `color_space`; later transforms
+are unchanged. No color management or orientation is applied. A Windows build used where WIC is
+unavailable still needs `OCOS_ENABLE_VENDOR_IMAGE_CODECS=OFF`, because creating the processor
+initializes the decoder.
+
 **Audio feature extraction:** `OrtxCreateSpeechFeatureExtractor` creates a speech feature extractor to obtain log mel spectrum data as input for the Whisper model. An example code snippet can be found [here](../test/pp_api_test/test_feature_extraction.cc#L15).
 
 **Note:** To build onnxruntime-extensions as a shared library with full functionality, ensure the `OCOS_ENABLE_AUDIO` and `OCOS_ENABLE_GPT2_TOKENIZER` build flags are enabled. For a minimal build with selected operators, you can use the static library version and disable the shared library build by setting `-DOCOS_BUILD_SHARED_LIB=OFF`.

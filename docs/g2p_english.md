@@ -199,6 +199,12 @@ inputs rather than runtime dependencies.
   Extensions tensor. A different vocabulary table does not require another
   lookup subclass.
 
+`g2p_utils.h/.cc` groups the shared UTF-8/JSON/status/string helpers in the
+stateless `G2PUtils` class alongside the initialized `Unicode` and `Regex`
+helpers. UTF-8 conversion delegates to utf8proc; normalization separately uses
+its full NFKC support. Dictionary pronunciation rules and the native eSpeak
+adapter remain separate components.
+
 `PreparePOSFeatures` performs annotation preprocessing, lexical tokenization, exception
 regrouping, and POS feature hashing. `Compute` selects POS labels from the supplied scores,
 then continues annotation alignment, regrouping, pronunciation, and vocabulary

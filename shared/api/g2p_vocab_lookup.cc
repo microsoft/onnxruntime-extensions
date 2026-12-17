@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "op_def_struct.h"
-#include "tokenizer/g2p_transformer/g2p_common.h"
+#include "tokenizer/g2p_transformer/g2p_utils.h"
 
 namespace ort_extensions {
 namespace {
@@ -22,8 +22,8 @@ int64_t PositiveInteger(const g2p::Json& value, const char* name) {
 }  // namespace
 
 OrtxStatus G2PVocabLookup::Init(const std::filesystem::path& model_config) {
-  return g2p::WithStatus([&]() -> OrtxStatus {
-    const auto config = g2p::LoadJson(model_config);
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
+    const auto config = g2p::G2PUtils::LoadJson(model_config);
     const auto n_token = PositiveInteger(config.at("n_token"), "n_token");
     const auto context_length =
         PositiveInteger(config.at("plbert").at("max_position_embeddings"), "max_position_embeddings");
@@ -37,7 +37,7 @@ OrtxStatus G2PVocabLookup::Init(const std::filesystem::path& model_config) {
     std::unordered_map<char32_t, int64_t> vocab;
     vocab.reserve(entries.size());
     for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
-      const auto symbol = g2p::FromUtf8(entry.key());
+      const auto symbol = g2p::G2PUtils::FromUtf8(entry.key());
       const auto& id = entry.value();
       if (symbol.size() != 1 || !id.is_number_integer() || id < 0 || id >= n_token) {
         return {kOrtxErrorInvalidArgument, "G2P vocabulary: each entry must map one Unicode code point to a valid ID"};
@@ -53,12 +53,12 @@ OrtxStatus G2PVocabLookup::Init(const std::filesystem::path& model_config) {
 OrtxStatus G2PVocabLookup::Compute(std::string_view phonemes, ortc::Tensor<int64_t>& input_ids) const {
   if (input_ids) return {kOrtxErrorInvalidArgument, "G2P vocabulary: output tensor must be unallocated"};
   if (!context_length_) return {kOrtxErrorInvalidArgument, "G2P vocabulary: Init must succeed before Compute"};
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     std::vector<int64_t> ids;
     ids.reserve((std::min)(phonemes.size(), context_length_ - 2) + 2);
     ids.push_back(0);
     for (size_t offset = 0; offset < phonemes.size();) {
-      const auto entry = vocab_.find(g2p::NextCodePoint(phonemes, offset));
+      const auto entry = vocab_.find(g2p::G2PUtils::NextCodePoint(phonemes, offset));
       if (entry == vocab_.end()) continue;
       if (ids.size() >= context_length_ - 1) {
         return {kOrtxErrorOutOfRange, "G2P vocabulary: mapped IDs and boundaries exceed the model context length"};

@@ -23,7 +23,7 @@ using namespace english_g2p;
 using Feature = std::variant<double, Text>;
 
 std::filesystem::path CheckedDirectory(const std::filesystem::path& directory) {
-  const auto manifest = LoadJson(directory / "manifest.json");
+  const auto manifest = G2PUtils::LoadJson(directory / "manifest.json");
   if (manifest.at("schema") != 2 || manifest.at("spacy") != "3.8.5" || manifest.at("english_model") != "3.8.0" ||
       manifest.at("unicode") != "15.0.0" || manifest.at("misaki") != "e820629b96334db28227df37f280e4836d46fadb") {
     throw std::invalid_argument("English G2P: incompatible resource manifest");
@@ -78,12 +78,12 @@ Token Merge(const std::vector<Token>& tokens, size_t first, size_t last, const U
 Context Advance(Context context, const std::optional<Text>& phones, const Token& token) {
   if (phones) {
     for (auto c : *phones) {
-      if (Has(NonQuotePunctuation, c)) {
+      if (G2PUtils::Has(NonQuotePunctuation, c)) {
         context.following_vowel.reset();
         break;
       }
-      if (Has(Vowels, c) || Has(Consonants, c)) {
-        context.following_vowel = Has(Vowels, c);
+      if (G2PUtils::Has(Vowels, c) || G2PUtils::Has(Consonants, c)) {
+        context.following_vowel = G2PUtils::Has(Vowels, c);
         break;
       }
     }
@@ -98,15 +98,15 @@ void Resolve(std::vector<Token>& group, const Unicode& unicode) {
   for (size_t i = 0; i < group.size(); ++i) text += group[i].text + (i + 1 < group.size() ? group[i].whitespace : U"");
   std::set<int> kinds;
   for (auto c : text)
-    if (!Has(Junk, c)) kinds.insert(unicode.Alpha(c) ? 0 : Has(U"0123456789", c) ? 1 : 2);
-  const bool prespace = Has(text, U' ') || Has(text, U'/') || kinds.size() > 1;
+    if (!G2PUtils::Has(Junk, c)) kinds.insert(unicode.Alpha(c) ? 0 : G2PUtils::Has(U"0123456789", c) ? 1 : 2);
+  const bool prespace = G2PUtils::Has(text, U' ') || G2PUtils::Has(text, U'/') || kinds.size() > 1;
   for (size_t i = 0; i < group.size(); ++i) {
     auto& token = group[i];
     if (!token.phonemes) {
-      if (i + 1 == group.size() && token.text.size() == 1 && Has(NonQuotePunctuation, token.text[0])) {
+      if (i + 1 == group.size() && token.text.size() == 1 && G2PUtils::Has(NonQuotePunctuation, token.text[0])) {
         token.phonemes = token.text;
         token.source_rating = 3;
-      } else if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return Has(Junk, c); })) {
+      } else if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); })) {
         token.phonemes = U"";
         token.source_rating = 3;
       }
@@ -119,9 +119,9 @@ void Resolve(std::vector<Token>& group, const Unicode& unicode) {
   for (size_t i = 0; i < group.size(); ++i) {
     if (!group[i].phonemes || group[i].phonemes->empty()) continue;
     const auto& phones = *group[i].phonemes;
-    const bool primary = Has(phones, U'\u02c8');
+    const bool primary = G2PUtils::Has(phones, U'\u02c8');
     size_t weight = 0;
-    for (auto c : phones) weight += Has(U"AIOQWY\u02a4\u02a7", c) ? 2 : 1;
+    for (auto c : phones) weight += G2PUtils::Has(U"AIOQWY\u02a4\u02a7", c) ? 2 : 1;
     ranked.emplace_back(primary, weight, i);
     primary_count += primary;
   }
@@ -138,17 +138,21 @@ void Resolve(std::vector<Token>& group, const Unicode& unicode) {
 }
 
 std::optional<std::string> OptionalText(const std::optional<Text>& value) {
-  return value ? std::optional<std::string>(ToUtf8(*value)) : std::nullopt;
+  return value ? std::optional<std::string>(G2PUtils::ToUtf8(*value)) : std::nullopt;
 }
 EnglishG2PToken OutputToken(const Token& token) {
   EnglishG2PToken result;
-  result.text = ToUtf8(token.text);
-  result.tag = ToUtf8(token.tag);
-  result.whitespace = ToUtf8(token.whitespace);
+  result.text = G2PUtils::ToUtf8(token.text);
+  result.tag = G2PUtils::ToUtf8(token.tag);
+  result.whitespace = G2PUtils::ToUtf8(token.whitespace);
   result.phonemes = OptionalText(token.phonemes);
-  result.metadata = EnglishG2PMetadata{
-      token.is_head,  OptionalText(token.alias), token.stress, OptionalText(token.currency), ToUtf8(token.num_flags),
-      token.prespace, token.source_rating};
+  result.metadata = EnglishG2PMetadata{token.is_head,
+                                       OptionalText(token.alias),
+                                       token.stress,
+                                       OptionalText(token.currency),
+                                       G2PUtils::ToUtf8(token.num_flags),
+                                       token.prespace,
+                                       token.source_rating};
   result.rating = token.rating;
   return result;
 }
@@ -166,33 +170,35 @@ struct G2PTransformerEnglish::Input final : G2PTransformer::PreparedInput {
 struct G2PTransformerEnglish::Impl {
   Impl(const std::filesystem::path& directory, G2PTokenizerOptions settings)
       : options(std::move(settings)),
-        unicode(LoadJson(CheckedDirectory(directory) / "unicode.json")),
+        unicode(G2PUtils::LoadJson(CheckedDirectory(directory) / "unicode.json")),
         frontend(directory, unicode),
         pronouncer(directory, unicode, options.british),
         fallback(directory, options.british, options.version, unicode),
-        subtokens(ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
-                         U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
-                         U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
-    FromUtf8(options.unknown);
+        subtokens(
+            G2PUtils::ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
+                             U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
+                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
+    G2PUtils::FromUtf8(options.unknown);
   }
 
   Text Preprocess(View input, std::vector<Text>& words, std::map<size_t, Feature>& features) const {
-    const auto bytes = ToUtf8(unicode.Trim(input, false));
+    const auto bytes = G2PUtils::ToUtf8(unicode.Trim(input, false));
     Text text;
     size_t consumed = 0;
     for (const auto& match : links.All(bytes)) {
-      const auto plain = FromUtf8(std::string_view(bytes).substr(consumed, match.begin - consumed));
+      const auto plain = G2PUtils::FromUtf8(std::string_view(bytes).substr(consumed, match.begin - consumed));
       text += plain;
       const auto preceding = unicode.Words(plain);
       words.insert(words.end(), preceding.begin(), preceding.end());
-      const auto label = FromUtf8(match.groups.at(1));
-      auto feature = FromUtf8(match.groups.at(2));
+      const auto label = G2PUtils::FromUtf8(match.groups.at(1));
+      auto feature = G2PUtils::FromUtf8(match.groups.at(2));
       auto numeric_feature = View(feature);
       // Python's ^[0-9]+$ also accepts one final newline.
       if (!numeric_feature.empty() && numeric_feature.back() == U'\n') numeric_feature.remove_suffix(1);
-      const auto digits = numeric_feature.substr(!numeric_feature.empty() && Has(U"+-", numeric_feature[0]) ? 1 : 0);
-      if (AsciiDigits(digits) || feature == U"0.5" || feature == U"+0.5" || feature == U"-0.5") {
-        features[words.size()] = ParseNumber(numeric_feature);
+      const auto digits =
+          numeric_feature.substr(!numeric_feature.empty() && G2PUtils::Has(U"+-", numeric_feature[0]) ? 1 : 0);
+      if (G2PUtils::AsciiDigits(digits) || feature == U"0.5" || feature == U"+0.5" || feature == U"-0.5") {
+        features[words.size()] = G2PUtils::ParseNumber(numeric_feature);
       } else if (feature.size() > 1 && ((feature.front() == U'/' && feature.back() == U'/') ||
                                         (feature.front() == U'#' && feature.back() == U'#'))) {
         while (feature.size() > 1 && feature.back() == feature.front()) feature.pop_back();
@@ -202,7 +208,7 @@ struct G2PTransformerEnglish::Impl {
       words.push_back(label);
       consumed = match.end;
     }
-    const auto remaining = FromUtf8(std::string_view(bytes).substr(consumed));
+    const auto remaining = G2PUtils::FromUtf8(std::string_view(bytes).substr(consumed));
     text += remaining;
     const auto tail = unicode.Words(remaining);
     words.insert(words.end(), tail.begin(), tail.end());
@@ -296,9 +302,9 @@ struct G2PTransformerEnglish::Impl {
       const auto& source = tokens[i];
       std::vector<Token> parts;
       if (!source.alias && !source.phonemes) {
-        for (const auto& match : subtokens.All(ToUtf8(source.text))) {
+        for (const auto& match : subtokens.All(G2PUtils::ToUtf8(source.text))) {
           Token token;
-          token.text = FromUtf8(match.groups[0]);
+          token.text = G2PUtils::FromUtf8(match.groups[0]);
           token.tag = source.tag;
           token.stress = source.stress;
           token.num_flags = source.num_flags;
@@ -326,7 +332,7 @@ struct G2PTransformerEnglish::Impl {
           token.phonemes = found == punctuation_phones.end() ? Text{} : found->second;
           if (found == punctuation_phones.end())
             for (auto c : token.text)
-              if (Has(Punctuation, c)) *token.phonemes += c;
+              if (G2PUtils::Has(Punctuation, c)) *token.phonemes += c;
           token.source_rating = 4;
         } else if (currency) {
           if (token.tag != U"CD")
@@ -395,7 +401,7 @@ struct G2PTransformerEnglish::Impl {
       else {
         auto& token = tokens[--right];
         if (!token.phonemes) {
-          if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return Has(Junk, c); })) {
+          if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); })) {
             token.phonemes = U"";
             token.source_rating = 3;
           } else {
@@ -419,7 +425,7 @@ struct G2PTransformerEnglish::Impl {
 
   std::unique_ptr<Input> PreparePOSFeatures(const G2PTransformer* owner, std::string_view input) const {
     auto prepared = std::make_unique<Input>(owner);
-    auto text = FromUtf8(input);
+    auto text = G2PUtils::FromUtf8(input);
     if (options.preprocess) text = Preprocess(text, prepared->words, prepared->annotations);
     if (text.size() > 1000000) throw std::out_of_range("English G2P: exceeds spaCy's 1000000-character limit");
     prepared->lexical = frontend.PreparePOSFeatures(text);
@@ -439,7 +445,7 @@ struct G2PTransformerEnglish::Impl {
     }
     if (!input.annotations.empty()) Align(input.words, input.annotations, tokens);
     std::vector<Token> folded;
-    const auto unknown = FromUtf8(options.unknown);
+    const auto unknown = G2PUtils::FromUtf8(options.unknown);
     for (auto& token : tokens) {
       if (!folded.empty() && !token.is_head) {
         std::vector<Token> pair{std::move(folded.back()), std::move(token)};
@@ -454,9 +460,9 @@ struct G2PTransformerEnglish::Impl {
     for (const auto& group : groups) {
       auto token = group.compound ? Merge(group.tokens, 0, group.tokens.size(), unicode, unknown) : group.tokens[0];
       if (token.phonemes && options.version != "2.0") {
-        token.phonemes = Replace(Replace(*token.phonemes, U"\u027e", U"T"), U"\u0294", U"t");
+        token.phonemes = G2PUtils::Replace(G2PUtils::Replace(*token.phonemes, U"\u027e", U"T"), U"\u0294", U"t");
       }
-      result.phonemes += ToUtf8(token.phonemes.value_or(unknown) + token.whitespace);
+      result.phonemes += G2PUtils::ToUtf8(token.phonemes.value_or(unknown) + token.whitespace);
       result.tokens.push_back(OutputToken(token));
     }
     return result;
@@ -476,7 +482,7 @@ G2PTransformerEnglish::~G2PTransformerEnglish() = default;
 G2PTransformerEnglish::G2PTransformerEnglish(G2PTransformerEnglish&&) noexcept = default;
 G2PTransformerEnglish& G2PTransformerEnglish::operator=(G2PTransformerEnglish&&) noexcept = default;
 OrtxStatus G2PTransformerEnglish::Init(const std::filesystem::path& directory, G2PTokenizerOptions options) {
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     auto implementation = std::make_shared<Impl>(directory, std::move(options));
     impl_ = std::move(implementation);
     return {};
@@ -488,7 +494,7 @@ OrtxStatus G2PTransformerEnglish::PreparePOSFeatures(std::string_view text, std:
   prepared.reset();
   if (pos_features) return {kOrtxErrorInvalidArgument, "English G2P: feature output must be unallocated"};
   if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before PreparePOSFeatures"};
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     auto input = impl_->PreparePOSFeatures(this, text);
     input->initialization = impl_;
     const auto features = impl_->frontend.Features(input->lexical);
@@ -511,7 +517,7 @@ OrtxStatus G2PTransformerEnglish::Transform(const PreparedInput& prepared, const
   const auto& input = static_cast<const Input&>(prepared);
   if (input.initialization.get() != impl_.get())
     return {kOrtxErrorInvalidArgument, "English G2P: prepared input belongs to a different initialization"};
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     result = impl_->Run(input, pos_scores);
     return {};
   });
@@ -520,16 +526,16 @@ OrtxStatus G2PTransformerEnglish::Transform(const PreparedInput& prepared, const
 OrtxStatus G2PTransformerEnglish::Compute(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores,
                                           std::string& phonemes) const {
   phonemes.clear();
-  return g2p::WithStatus([&]() -> OrtxStatus {
+  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     EnglishG2PResult result;
     auto status = Transform(prepared, pos_scores, result);
     if (!status.IsOk()) return status;
     Text assembled;
     for (const auto& token : result.tokens) {
-      if (token.phonemes) assembled += FromUtf8(*token.phonemes);
+      if (token.phonemes) assembled += G2PUtils::FromUtf8(*token.phonemes);
       if (!token.whitespace.empty()) assembled += U' ';
     }
-    phonemes = ToUtf8(impl_->unicode.Trim(assembled));
+    phonemes = G2PUtils::ToUtf8(impl_->unicode.Trim(assembled));
     return {};
   });
 }

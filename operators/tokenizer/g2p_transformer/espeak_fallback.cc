@@ -114,7 +114,7 @@ struct EspeakFallback::Library {
 
   Text Run(View input) const {
     if (input.empty()) return {};
-    const auto bytes = ToUtf8(input);
+    const auto bytes = G2PUtils::ToUtf8(input);
     if (bytes.find('\0') != std::string::npos)
       throw std::invalid_argument("English G2P: eSpeak input contains a null character");
     const void* position = bytes.c_str();
@@ -126,7 +126,7 @@ struct EspeakFallback::Library {
       if (position == previous) throw std::runtime_error("English G2P: eSpeak did not advance its input");
       if (value && *value) {
         if (!result.empty()) result += U' ';
-        result += FromUtf8(value);
+        result += G2PUtils::FromUtf8(value);
       }
     }
     return result;
@@ -147,7 +147,7 @@ EspeakFallback::EspeakFallback(const std::filesystem::path& directory, bool brit
   // eSpeak has process-global voice state. Share each module and serialize its use.
   std::lock_guard<std::mutex> lock(EspeakMutex());
   static std::map<std::filesystem::path, std::shared_ptr<Library>> libraries;
-  const auto config = LoadJson(directory / "espeak.json");
+  const auto config = G2PUtils::LoadJson(directory / "espeak.json");
   const auto key = CanonicalPath(directory / config.at("library").get<std::string>());
   const auto data = CanonicalPath(directory / config.at("data").get<std::string>());
   const auto version_string = config.at("version").get<std::string>();
@@ -169,13 +169,13 @@ Text EspeakFallback::Pronounce(View word) const {
       throw std::runtime_error("English G2P: cannot select the eSpeak English voice");
     size_t start = 0;
     for (size_t i = 0; i < word.size();) {
-      if (!Has(Punctuation, word[i])) {
+      if (!G2PUtils::Has(Punctuation, word[i])) {
         ++i;
         continue;
       }
       size_t left = i;
       while (left > start && unicode_.Space(word[left - 1])) --left;
-      while (i < word.size() && (Has(Punctuation, word[i]) || unicode_.Space(word[i]))) ++i;
+      while (i < word.size() && (G2PUtils::Has(Punctuation, word[i]) || unicode_.Space(word[i]))) ++i;
       phones += unicode_.Trim(library_->Run(word.substr(start, left - start)));
       phones += word.substr(left, i - left);
       start = i;
@@ -183,8 +183,8 @@ Text EspeakFallback::Pronounce(View word) const {
     phones += unicode_.Trim(library_->Run(word.substr(start)));
   }
   phones = unicode_.Trim(phones);
-  phones = Replace(Replace(phones, U"\n", U" "), U"  ", U" ");
-  phones = Replace(phones, U"\u0361", U"^");
+  phones = G2PUtils::Replace(G2PUtils::Replace(phones, U"\n", U" "), U"  ", U" ");
+  phones = G2PUtils::Replace(phones, U"\u0361", U"^");
   static const auto mappings = [] {
     std::vector<std::pair<Text, Text>> ordered{{U"\u0294\u02ccn\u0329", U"\u0294n"},
                                                {U"\u0294n\u0329", U"\u0294n"},
@@ -211,7 +211,7 @@ Text EspeakFallback::Pronounce(View word) const {
                      [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
     return ordered;
   }();
-  for (const auto& mapping : mappings) phones = Replace(std::move(phones), mapping.first, mapping.second);
+  for (const auto& mapping : mappings) phones = G2PUtils::Replace(std::move(phones), mapping.first, mapping.second);
   Text syllables;
   for (auto c : phones) {
     if (c == U'\u0329' && !syllables.empty() && !unicode_.Space(syllables.back())) {
@@ -223,22 +223,22 @@ Text EspeakFallback::Pronounce(View word) const {
   }
   phones = std::move(syllables);
   if (british_) {
-    phones = Replace(std::move(phones), U"e^\u0259", U"\u025b\u02d0");
-    phones = Replace(std::move(phones), U"i\u0259", U"\u026a\u0259");
-    phones = Replace(std::move(phones), U"\u0259^\u028a", U"Q");
+    phones = G2PUtils::Replace(std::move(phones), U"e^\u0259", U"\u025b\u02d0");
+    phones = G2PUtils::Replace(std::move(phones), U"i\u0259", U"\u026a\u0259");
+    phones = G2PUtils::Replace(std::move(phones), U"\u0259^\u028a", U"Q");
   } else {
-    phones = Replace(std::move(phones), U"o^\u028a", U"O");
-    phones = Replace(std::move(phones), U"\u025c\u02d0\u0279", U"\u025c\u0279");
-    phones = Replace(std::move(phones), U"\u025c\u02d0", U"\u025c\u0279");
-    phones = Replace(std::move(phones), U"\u026a\u0259", U"i\u0259");
-    phones = Replace(std::move(phones), U"\u02d0", U"");
+    phones = G2PUtils::Replace(std::move(phones), U"o^\u028a", U"O");
+    phones = G2PUtils::Replace(std::move(phones), U"\u025c\u02d0\u0279", U"\u025c\u0279");
+    phones = G2PUtils::Replace(std::move(phones), U"\u025c\u02d0", U"\u025c\u0279");
+    phones = G2PUtils::Replace(std::move(phones), U"\u026a\u0259", U"i\u0259");
+    phones = G2PUtils::Replace(std::move(phones), U"\u02d0", U"");
   }
-  phones = Replace(std::move(phones), U"o", U"\u0254");
+  phones = G2PUtils::Replace(std::move(phones), U"o", U"\u0254");
   if (version_ != "2.0") {
-    phones = Replace(std::move(phones), U"\u027e", U"T");
-    phones = Replace(std::move(phones), U"\u0294", U"t");
+    phones = G2PUtils::Replace(std::move(phones), U"\u027e", U"T");
+    phones = G2PUtils::Replace(std::move(phones), U"\u0294", U"t");
   }
-  return Replace(std::move(phones), U"^", U"");
+  return G2PUtils::Replace(std::move(phones), U"^", U"");
 }
 
 }  // namespace ort_extensions::english_g2p

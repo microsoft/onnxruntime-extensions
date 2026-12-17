@@ -105,17 +105,17 @@ Json Record(const EnglishG2PToken& token) {
 
 TEST(EnglishG2P, UpstreamTokenizationPosAndHashEmbeddings) {
   const auto path = Assets();
-  detail::Unicode unicode(detail::LoadJson(path / "unicode.json"));
+  detail::Unicode unicode(detail::G2PUtils::LoadJson(path / "unicode.json"));
   detail::Frontend frontend(path, unicode);
-  for (const auto& fixture : detail::LoadJson(path / "us.fixtures.json")) {
+  for (const auto& fixture : detail::G2PUtils::LoadJson(path / "us.fixtures.json")) {
     SCOPED_TRACE(fixture.at("input").get<std::string>());
-    const auto tokens = Analyze(frontend, detail::FromUtf8(fixture.at("processed").get<std::string>()));
+    const auto tokens = Analyze(frontend, detail::G2PUtils::FromUtf8(fixture.at("processed").get<std::string>()));
     Json records = Json::array();
     for (const auto& token : tokens) {
-      records.push_back({{"text", detail::ToUtf8(token.text)},
-                         {"tag", detail::ToUtf8(token.tag)},
-                         {"norm", detail::ToUtf8(token.normalized)},
-                         {"whitespace", detail::ToUtf8(token.whitespace)}});
+      records.push_back({{"text", detail::G2PUtils::ToUtf8(token.text)},
+                         {"tag", detail::G2PUtils::ToUtf8(token.tag)},
+                         {"norm", detail::G2PUtils::ToUtf8(token.normalized)},
+                         {"whitespace", detail::G2PUtils::ToUtf8(token.whitespace)}});
     }
     EXPECT_EQ(records, fixture.at("spacy"));
     std::vector<int64_t> features;
@@ -125,15 +125,15 @@ TEST(EnglishG2P, UpstreamTokenizationPosAndHashEmbeddings) {
     }
     EXPECT_EQ(frontend.Features(tokens), features);
   }
-  for (const auto& fixture : detail::LoadJson(path / "frontend.fixtures.json")) {
+  for (const auto& fixture : detail::G2PUtils::LoadJson(path / "frontend.fixtures.json")) {
     SCOPED_TRACE(fixture.at("text").get<std::string>());
-    const auto tokens = Analyze(frontend, detail::FromUtf8(fixture.at("text").get<std::string>()));
+    const auto tokens = Analyze(frontend, detail::G2PUtils::FromUtf8(fixture.at("text").get<std::string>()));
     Json records = Json::array();
     for (const auto& token : tokens) {
-      records.push_back({{"text", detail::ToUtf8(token.text)},
-                         {"tag", detail::ToUtf8(token.tag)},
-                         {"norm", detail::ToUtf8(token.normalized)},
-                         {"whitespace", detail::ToUtf8(token.whitespace)}});
+      records.push_back({{"text", detail::G2PUtils::ToUtf8(token.text)},
+                         {"tag", detail::G2PUtils::ToUtf8(token.tag)},
+                         {"norm", detail::G2PUtils::ToUtf8(token.normalized)},
+                         {"whitespace", detail::G2PUtils::ToUtf8(token.whitespace)}});
     }
     EXPECT_EQ(records, fixture.at("tokens"));
     std::vector<int64_t> features;
@@ -153,7 +153,7 @@ TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
     G2PTransformerEnglish g2p;
     const auto init = g2p.Init(path, defaults);
     ASSERT_TRUE(init.IsOk()) << init.ToString();
-    for (const auto& fixture : detail::LoadJson(path / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
+    for (const auto& fixture : detail::G2PUtils::LoadJson(path / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
       SCOPED_TRACE(std::string(british ? "GB: " : "US: ") + fixture.at("input").get<std::string>());
       std::unique_ptr<G2PTransformerEnglish> configured;
       if (!fixture.at("version").is_null() || !fixture.at("preprocess").get<bool>()) {
@@ -212,15 +212,16 @@ TEST(EnglishG2P, PreservesEmptyVersusUnsetAndConcurrentCalls) {
 
 TEST(G2PTokenizer, MatchesReferenceTokensThroughVocabulary) {
   const auto config_path = std::filesystem::path("data") / "kokoro_config.json";
-  const auto vocab = detail::LoadJson(config_path).at("vocab");
-  detail::Unicode unicode(detail::LoadJson(Assets() / "unicode.json"));
+  const auto vocab = detail::G2PUtils::LoadJson(config_path).at("vocab");
+  detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
   for (const bool british : {false, true}) {
     G2PTokenizerOptions defaults;
     defaults.british = british;
     G2PTokenizer tokenizer;
     auto status = tokenizer.Init(G2PLanguage::English, Assets(), config_path, defaults);
     ASSERT_TRUE(status.IsOk()) << status.ToString();
-    for (const auto& fixture : detail::LoadJson(Assets() / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
+    for (const auto& fixture :
+         detail::G2PUtils::LoadJson(Assets() / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
       SCOPED_TRACE(fixture.at("input").get<std::string>());
       std::unique_ptr<G2PTokenizer> configured;
       if (!fixture.at("version").is_null() || !fixture.at("preprocess").get<bool>()) {
@@ -233,12 +234,13 @@ TEST(G2PTokenizer, MatchesReferenceTokensThroughVocabulary) {
       }
       std::u32string phonemes;
       for (const auto& token : fixture.at("tokens")) {
-        if (!token.at("phonemes").is_null()) phonemes += detail::FromUtf8(token.at("phonemes").get<std::string>());
+        if (!token.at("phonemes").is_null())
+          phonemes += detail::G2PUtils::FromUtf8(token.at("phonemes").get<std::string>());
         if (!token.at("whitespace").get<std::string>().empty()) phonemes += U' ';
       }
       std::vector<int64_t> expected{0};
       for (auto c : unicode.Trim(phonemes)) {
-        const auto key = detail::ToUtf8(std::u32string(1, c));
+        const auto key = detail::G2PUtils::ToUtf8(std::u32string(1, c));
         if (vocab.contains(key)) expected.push_back(vocab.at(key).get<int64_t>());
       }
       expected.push_back(0);
@@ -395,7 +397,7 @@ TEST(G2PTokenizer, InitializationAndPreparationDoNotRequireThePosModelFile) {
     std::filesystem::remove(temporary);
   });
   for (const auto& file : files) std::filesystem::copy_file(Assets() / file, temporary / file);
-  auto config = detail::LoadJson(Assets() / "espeak.json");
+  auto config = detail::G2PUtils::LoadJson(Assets() / "espeak.json");
   config["library"] = std::filesystem::canonical(Assets() / config.at("library").get<std::string>()).u8string();
   config["data"] = std::filesystem::canonical(Assets() / config.at("data").get<std::string>()).u8string();
   std::ofstream(temporary / "espeak.json") << config.dump();
@@ -416,14 +418,15 @@ TEST(G2PTokenizer, InitializationAndPreparationDoNotRequireThePosModelFile) {
 }
 
 TEST(EnglishG2P, EspeakMatchesReferenceAndIsolatesAccentsAcrossConcurrentCalls) {
-  detail::Unicode unicode(detail::LoadJson(Assets() / "unicode.json"));
-  for (const auto& fixture : detail::LoadJson(Assets() / "espeak.fixtures.json")) {
+  detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
+  for (const auto& fixture : detail::G2PUtils::LoadJson(Assets() / "espeak.fixtures.json")) {
     SCOPED_TRACE(fixture.dump());
     detail::EspeakFallback fallback(Assets(), fixture.at("british").get<bool>(),
                                     fixture.at("version").is_null() ? "" : fixture.at("version").get<std::string>(),
                                     unicode);
-    EXPECT_EQ(detail::ToUtf8(fallback.Pronounce(detail::FromUtf8(fixture.at("word").get<std::string>()))),
-              fixture.at("phonemes").get<std::string>());
+    EXPECT_EQ(
+        detail::G2PUtils::ToUtf8(fallback.Pronounce(detail::G2PUtils::FromUtf8(fixture.at("word").get<std::string>()))),
+        fixture.at("phonemes").get<std::string>());
   }
   detail::EspeakFallback american(Assets(), false, "", unicode);
   detail::EspeakFallback british(Assets(), true, "", unicode);
@@ -440,7 +443,7 @@ TEST(EnglishG2P, EspeakMatchesReferenceAndIsolatesAccentsAcrossConcurrentCalls) 
 }
 
 TEST(EnglishG2P, EspeakResourceFailuresPreserveAnAlreadyLoadedEngine) {
-  detail::Unicode unicode(detail::LoadJson(Assets() / "unicode.json"));
+  detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
   detail::EspeakFallback working(Assets(), false, "", unicode);
   const auto expected = working.Pronounce(U"quuxify");
   const auto temporary = std::filesystem::temp_directory_path() /
@@ -451,13 +454,13 @@ TEST(EnglishG2P, EspeakResourceFailuresPreserveAnAlreadyLoadedEngine) {
     std::filesystem::remove(temporary / "empty.dll");
     std::filesystem::remove(temporary);
   });
-  auto config = detail::LoadJson(Assets() / "espeak.json");
+  auto config = detail::G2PUtils::LoadJson(Assets() / "espeak.json");
   config["library"] = std::filesystem::canonical(Assets() / config.at("library").get<std::string>()).u8string();
   config["data"] = std::filesystem::canonical(Assets() / config.at("data").get<std::string>()).u8string();
   config["version"] = "incompatible";
   auto initialize = [&]() {
     std::ofstream(temporary / "espeak.json") << config.dump();
-    return g2p::WithStatus([&]() -> OrtxStatus {
+    return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
       detail::EspeakFallback invalid(temporary, false, "", unicode);
       return {};
     });

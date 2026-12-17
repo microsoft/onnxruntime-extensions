@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "text.h"
+#include "g2p_utils.h"
 
 #include <array>
 #include <charconv>
@@ -11,17 +11,52 @@
 #include <stdexcept>
 #include <utf8proc.h>
 
-namespace ort_extensions::english_g2p {
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
 
-bool Has(View characters, char32_t c) { return characters.find(c) != View::npos; }
-bool StartsWith(View value, View prefix) { return value.substr(0, prefix.size()) == prefix; }
-bool EndsWith(View value, View suffix) {
+namespace ort_extensions::g2p {
+
+char32_t G2PUtils::NextCodePoint(std::string_view value, size_t& offset) {
+  utf8proc_int32_t c = 0;
+  const auto count = utf8proc_iterate(reinterpret_cast<const uint8_t*>(value.data() + offset),
+                                      static_cast<utf8proc_ssize_t>(value.size() - offset), &c);
+  if (count < 1) throw std::invalid_argument("G2P: invalid UTF-8 at byte " + std::to_string(offset));
+  offset += static_cast<size_t>(count);
+  return static_cast<char32_t>(c);
+}
+
+Text G2PUtils::FromUtf8(std::string_view value) {
+  Text result;
+  for (size_t offset = 0; offset < value.size();) result.push_back(NextCodePoint(value, offset));
+  return result;
+}
+
+std::string G2PUtils::ToUtf8(View value) {
+  std::string result;
+  for (auto c : value) {
+    std::array<uint8_t, 4> bytes{};
+    const auto count = utf8proc_encode_char(static_cast<int32_t>(c), bytes.data());
+    if (count < 1) throw std::invalid_argument("G2P: invalid Unicode scalar");
+    result.append(reinterpret_cast<const char*>(bytes.data()), static_cast<size_t>(count));
+  }
+  return result;
+}
+
+Json G2PUtils::LoadJson(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  if (!file) throw std::ios_base::failure("G2P: cannot read " + path.string());
+  return Json::parse(file);
+}
+
+bool G2PUtils::Has(View characters, char32_t c) { return characters.find(c) != View::npos; }
+bool G2PUtils::StartsWith(View value, View prefix) { return value.substr(0, prefix.size()) == prefix; }
+bool G2PUtils::EndsWith(View value, View suffix) {
   return suffix.size() <= value.size() && value.substr(value.size() - suffix.size()) == suffix;
 }
-bool AsciiDigits(View value) {
+bool G2PUtils::AsciiDigits(View value) {
   return !value.empty() && std::all_of(value.begin(), value.end(), [](auto c) { return c >= U'0' && c <= U'9'; });
 }
-Text Replace(Text value, View before, View after) {
+Text G2PUtils::Replace(Text value, View before, View after) {
   if (before.empty()) throw std::invalid_argument("English G2P: empty replacement");
   size_t pos = 0;
   while ((pos = value.find(before, pos)) != Text::npos) {
@@ -30,7 +65,7 @@ Text Replace(Text value, View before, View after) {
   }
   return value;
 }
-std::vector<Text> Split(View value, char32_t separator) {
+std::vector<Text> G2PUtils::Split(View value, char32_t separator) {
   std::vector<Text> result;
   size_t start = 0;
   for (size_t i = 0; i <= value.size(); ++i) {
@@ -41,7 +76,7 @@ std::vector<Text> Split(View value, char32_t separator) {
   }
   return result;
 }
-double ParseNumber(View value) {
+double G2PUtils::ParseNumber(View value) {
   auto bytes = ToUtf8(value);
   std::string_view input(bytes);
   if (!input.empty() && input.front() == '+') input.remove_prefix(1);
@@ -53,6 +88,10 @@ double ParseNumber(View value) {
   return result;
 }
 
+}  // namespace ort_extensions::g2p
+
+namespace ort_extensions::english_g2p {
+
 Unicode::Unicode(const Json& data) {
   if (data.at("version") != "15.0.0" || std::string(utf8proc_unicode_version()) != "15.0.0") {
     throw std::invalid_argument("English G2P: resource and utf8proc Unicode versions must be 15.0.0");
@@ -61,9 +100,9 @@ Unicode::Unicode(const Json& data) {
     Character value;
     value.flags = entry.at(1).get<uint8_t>();
     value.digit = entry.at(2).get<int>();
-    value.lower = FromUtf8(entry.at(3).get<std::string>());
-    value.upper = FromUtf8(entry.at(4).get<std::string>());
-    value.title = FromUtf8(entry.at(5).get<std::string>());
+    value.lower = G2PUtils::FromUtf8(entry.at(3).get<std::string>());
+    value.upper = G2PUtils::FromUtf8(entry.at(4).get<std::string>());
+    value.title = G2PUtils::FromUtf8(entry.at(5).get<std::string>());
     characters_.emplace(entry.at(0).get<char32_t>(), std::move(value));
   }
 }
@@ -116,14 +155,15 @@ Text Unicode::Capitalize(View value) const {
   return (first.title.empty() ? Text(1, value[0]) : first.title) + Lower(value.substr(1));
 }
 Text Unicode::Normalize(View value) const {
-  auto bytes = ToUtf8(Replace(Replace(Text(value), U"\u2018", U"'"), U"\u2019", U"'"));
+  auto bytes = G2PUtils::ToUtf8(G2PUtils::Replace(G2PUtils::Replace(Text(value), U"\u2018", U"'"), U"\u2019", U"'"));
   uint8_t* mapped = nullptr;
   const auto length =
       utf8proc_map(reinterpret_cast<const uint8_t*>(bytes.data()), static_cast<utf8proc_ssize_t>(bytes.size()), &mapped,
                    static_cast<utf8proc_option_t>(UTF8PROC_COMPOSE | UTF8PROC_COMPAT | UTF8PROC_STABLE));
   std::unique_ptr<uint8_t, decltype(&std::free)> owner(mapped, &std::free);
   if (length < 0) throw std::runtime_error(std::string("English G2P: ") + utf8proc_errmsg(length));
-  auto result = FromUtf8(std::string_view(reinterpret_cast<const char*>(mapped), static_cast<size_t>(length)));
+  auto result =
+      G2PUtils::FromUtf8(std::string_view(reinterpret_cast<const char*>(mapped), static_cast<size_t>(length)));
   for (auto& c : result)
     if (Digit(c)) c = static_cast<char32_t>(U'0' + Get(c).digit);
   return result;
@@ -146,7 +186,15 @@ std::vector<Text> Unicode::Words(View value) const {
   return result;
 }
 
-Regex::Regex(const std::string& expression) {
+struct Regex::Impl {
+  std::unique_ptr<pcre2_code, decltype(&pcre2_code_free)> code{nullptr, &pcre2_code_free};
+};
+
+Regex::~Regex() = default;
+Regex::Regex(Regex&&) noexcept = default;
+Regex& Regex::operator=(Regex&&) noexcept = default;
+
+Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
   std::array<char, 32> unicode_version{};
   if (pcre2_config(PCRE2_CONFIG_UNICODE_VERSION, unicode_version.data()) < 0 ||
       std::string(unicode_version.data()) != "15.0.0") {
@@ -154,9 +202,9 @@ Regex::Regex(const std::string& expression) {
   }
   int error = 0;
   PCRE2_SIZE offset = 0;
-  code_.reset(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(expression.data()), expression.size(), PCRE2_UTF | PCRE2_UCP,
-                            &error, &offset, nullptr));
-  if (!code_) {
+  impl_->code.reset(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(expression.data()), expression.size(),
+                                  PCRE2_UTF | PCRE2_UCP, &error, &offset, nullptr));
+  if (!impl_->code) {
     std::array<uint8_t, 256> message{};
     pcre2_get_error_message(error, message.data(), message.size());
     throw std::invalid_argument("English G2P: regex at " + std::to_string(offset) + ": " +
@@ -165,8 +213,8 @@ Regex::Regex(const std::string& expression) {
 }
 std::optional<RegexMatch> Regex::Find(std::string_view value, size_t offset) const {
   std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)> data(
-      pcre2_match_data_create_from_pattern(code_.get(), nullptr), &pcre2_match_data_free);
-  const auto count = pcre2_match(code_.get(), reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0,
+      pcre2_match_data_create_from_pattern(impl_->code.get(), nullptr), &pcre2_match_data_free);
+  const auto count = pcre2_match(impl_->code.get(), reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0,
                                  data.get(), nullptr);
   if (count == PCRE2_ERROR_NOMATCH) return {};
   if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));

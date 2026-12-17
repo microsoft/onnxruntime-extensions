@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "g2p_common.h"
+#include "g2p_utils.h"
 #include <onnxruntime_c_api.h>
 
 namespace ort_extensions::g2p_test {

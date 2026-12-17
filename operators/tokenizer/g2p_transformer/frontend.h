@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "text.h"
+#include "g2p_utils.h"
 #include "ortx_g2p_tokenizer.h"
 
 namespace ort_extensions::english_g2p {

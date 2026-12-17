@@ -35,19 +35,75 @@ class KernelDef {
   template <typename... Args>
   using tuple_function_args = std::tuple<typename std::remove_reference<Args>::type*...>;
 
+  template <typename A>
+  struct TensorElementType {
+    static constexpr bool is_tensor = false;
+  };
+
+  template <typename X>
+  struct TensorElementType<ortc::Tensor<X>> {
+    using ValueType = X;
+    static constexpr bool is_tensor = true;
+    static ONNXTensorElementDataType OrtType() { return ortc::GetOrtDType<X>(); }
+  };
+
   template <typename T>
-  static const T& CastInputType(TensorArgs& tensors, int n) {
-    using TT = std::remove_reference_t<T>;
-    return *static_cast<TT*>(tensors[n]);
+  static constexpr bool IsInputArg() {
+    return std::is_const_v<std::remove_reference_t<T>>;
   }
 
-  template <typename T, typename... FxArgs>
-  static auto CastInputType(TensorArgs& tensors, int n) {
-    if (!std::is_const<T>::value) {
-      return std::make_tuple();
-    }
+  template <typename... Args>
+  static constexpr size_t ExpectedInputCount() {
+    return (size_t{0} + ... + (IsInputArg<Args>() ? size_t{1} : size_t{0}));
+  }
 
-    return std::tuple_cat(std::make_tuple(CastInputType<T>(tensors, n)), CastInputType<FxArgs...>(tensors, n + 1));
+  template <typename... Args>
+  static constexpr size_t ExpectedOutputCount() {
+    return sizeof...(Args) - ExpectedInputCount<Args...>();
+  }
+
+  template <typename... Args>
+  static constexpr bool AreInputsBeforeOutputs() {
+    bool seen_output = false;
+    bool valid = true;
+    ((IsInputArg<Args>() ? (valid = valid && !seen_output) : (seen_output = true)), ...);
+    return valid;
+  }
+
+  template <typename T>
+  static bool IsTensorArgCompatible(const TensorArgs& tensors, size_t n) {
+    using A = std::remove_cv_t<std::remove_reference_t<T>>;
+    if (tensors[n] == nullptr) {
+      return false;
+    }
+    if constexpr (TensorElementType<A>::is_tensor) {
+      return ortc::IsTensorOfType<typename TensorElementType<A>::ValueType>(*tensors[n]);
+    } else if constexpr (std::is_same_v<A, ortc::TensorBase>) {
+      return true;
+    } else {
+      constexpr bool always_false = !std::is_same_v<A, A>;
+      static_assert(always_false, "Unsupported kernel argument type.");
+      return false;
+    }
+  }
+
+  // Validates separate input/output counts and exact C++ tensor specializations before downcasting.
+  template <typename... Args>
+  static OrtxStatus ValidateTensorArgs(const TensorArgs& inputs, const TensorArgs& outputs, TensorArgs& all_args) {
+    static_assert(AreInputsBeforeOutputs<Args...>(), "Kernel input (const) arguments must precede output arguments.");
+    if (inputs.size() != ExpectedInputCount<Args...>() || outputs.size() != ExpectedOutputCount<Args...>()) {
+      return {kOrtxErrorInvalidArgument, "Mismatched input or output tensor count for the kernel arguments."};
+    }
+    all_args.clear();
+    all_args.reserve(inputs.size() + outputs.size());
+    all_args.insert(all_args.end(), inputs.begin(), inputs.end());
+    all_args.insert(all_args.end(), outputs.begin(), outputs.end());
+
+    size_t n = 0;
+    if (!(IsTensorArgCompatible<Args>(all_args, n++) && ...)) {
+      return {kOrtxErrorInvalidArgument, "Tensor element type does not match the kernel argument type."};
+    }
+    return {};
   }
 
   template <typename T>
@@ -55,13 +111,9 @@ class KernelDef {
     return std::make_tuple(static_cast<T>(*tensor));
   }
 
-  template <typename T, typename... Args>
+  template <typename... Args>
   static int64_t CountOutputArgs() {
-    if constexpr (sizeof...(Args) == 0) {
-      return std::is_const<T>::value ? 0 : 1;
-    } else {
-      return (std::is_const<T>::value ? 0 : 1) + CountOutputArgs<Args...>();
-    }
+    return static_cast<int64_t>(ExpectedOutputCount<Args...>());
   }
 
   template <typename T>
@@ -73,7 +125,12 @@ class KernelDef {
   template <typename T>
   static typename std::enable_if<!std::is_const<T>::value, ortc::TensorBase*>::type AllocateTensor(
       ortc::IAllocator* allocator) {
-    return std::make_unique<T>(allocator).release();
+    if constexpr (std::is_constructible_v<T, ortc::IAllocator*>) {
+      return std::make_unique<T>(allocator).release();
+    } else {
+      (void)allocator;
+      return std::make_unique<T>().release();
+    }
   }
 
   template <typename... Args>
@@ -126,9 +183,10 @@ class KernelFunction : public KernelDef {
 
   OrtxStatus Invoke(TensorArgs& inputs, TensorArgs& outputs) const override {
     TensorArgs all_args;
-    all_args.reserve(inputs.size() + outputs.size());
-    all_args.insert(all_args.end(), inputs.begin(), inputs.end());
-    all_args.insert(all_args.end(), outputs.begin(), outputs.end());
+    auto status = ValidateTensorArgs<Args...>(inputs, outputs, all_args);
+    if (!status.IsOk()) {
+      return status;
+    }
     auto args_tuple = std::tuple_cat(CastTensors<Args...>(all_args));
     return std::apply([this](auto&&... args) { return this->Compute(std::forward<decltype(*args)>(*args)...); },
                       std::move(args_tuple));
@@ -203,10 +261,14 @@ class KernelStruct : public KernelDef {
   }
 
   OrtxStatus Invoke(TensorArgs& inputs, TensorArgs& outputs) const override {
+    if (instance_ == nullptr) {
+      return {kOrtxErrorInternal, "Kernel instance is not initialized."};
+    }
     TensorArgs all_args;
-    all_args.reserve(inputs.size() + outputs.size());
-    all_args.insert(all_args.end(), inputs.begin(), inputs.end());
-    all_args.insert(all_args.end(), outputs.begin(), outputs.end());
+    auto status = ValidateTensorArgs<Args...>(inputs, outputs, all_args);
+    if (!status.IsOk()) {
+      return status;
+    }
     auto args_tuple = std::tuple_cat(CastTensors<Args...>(all_args));
     return std::apply(
         [this](auto&&... args) { return (instance_.get()->*body_)(std::forward<decltype(*args)>(*args)...); },
@@ -411,6 +473,9 @@ class ExecutionPlan {
   }
 
   OrtxStatus Execute(ortc::IAllocator* allocator, TensorArgs& input, TensorLookupTable& ts_lookup_table) const {
+    if (operations_.empty()) {
+      return {kOrtxErrorInvalidArgument, "Execution plan has no operations."};
+    }
     for (auto& op : operations_) {
       // add tensor references
       auto spec = op->GetInputSpec();
@@ -542,80 +607,148 @@ class OrtxRunner {
     assert(dest_shape_end - dest_shape_begin == src_shape_end - src_shape_begin);
 
     if ((dest_shape_begin + 1) == dest_shape_end) {
-      std::memcpy(dest, src, element_size * (*src_shape_begin));
+      const size_t copy_bytes = element_size * static_cast<size_t>(*src_shape_begin);
+      if (copy_bytes > 0 && src != nullptr) {
+        std::memcpy(dest, src, copy_bytes);
+      }
       if (*dest_shape_begin > *src_shape_begin) {
-        std::memset(dest + *src_shape_begin * element_size, 0, (*dest_shape_begin - *src_shape_begin) * element_size);
+        const size_t pad_bytes = static_cast<size_t>(*dest_shape_begin - *src_shape_begin) * element_size;
+        if (pad_bytes > 0) {
+          std::memset(dest + copy_bytes, 0, pad_bytes);
+        }
       }
       return;
     }
 
-    int64_t dest_chunk_size = 1;
-    int64_t src_chunk_size = 1;
+    size_t dest_chunk_size = 1;
+    size_t src_chunk_size = 1;
     for (auto iter = dest_shape_begin + 1; iter != dest_shape_end; ++iter) {
-      dest_chunk_size *= *iter;
+      dest_chunk_size *= static_cast<size_t>(*iter);
     }
 
     for (auto iter = src_shape_begin + 1; iter != src_shape_end; ++iter) {
-      src_chunk_size *= *iter;
+      src_chunk_size *= static_cast<size_t>(*iter);
     }
 
     for (int64_t i = 0; i < *dest_shape_begin; ++i) {
+      const size_t dest_offset = static_cast<size_t>(i) * dest_chunk_size * element_size;
       if (i < *src_shape_begin) {
+        const size_t src_offset = static_cast<size_t>(i) * src_chunk_size * element_size;
         if (dest_chunk_size == src_chunk_size) {
-          std::memcpy(dest + i * dest_chunk_size * element_size, src + i * src_chunk_size * element_size,
-                      dest_chunk_size * element_size);
+          const size_t chunk_bytes = dest_chunk_size * element_size;
+          if (chunk_bytes > 0 && src != nullptr) {
+            std::memcpy(dest + dest_offset, src + src_offset, chunk_bytes);
+          }
         } else {
           CopyOrPadTensor(dest_shape_begin + 1, dest_shape_end, src_shape_begin + 1, src_shape_end,
-                          dest + i * dest_chunk_size * element_size, src + i * src_chunk_size * element_size,
-                          element_size);
+                          dest + dest_offset, src != nullptr ? src + src_offset : nullptr, element_size);
         }
       } else {
-        std::memset(dest + i * dest_chunk_size * element_size, 0, dest_chunk_size * element_size);
+        const size_t pad_bytes = dest_chunk_size * element_size;
+        if (pad_bytes > 0) {
+          std::memset(dest + dest_offset, 0, pad_bytes);
+        }
       }
     }
   }
 
   static OrtxStatus StackTensors(const std::vector<TensorArgs>& arg_lists, std::vector<TensorPtr>& outputs,
                                  ortc::IAllocator* allocator) {
+    (void)allocator;
     if (arg_lists.empty()) {
       return {};
     }
 
     size_t batch_size = arg_lists.size();
     size_t num_outputs = arg_lists[0].size();
+    if (outputs.size() != num_outputs) {
+      return {kOrtxErrorInvalidArgument, "[StackTensors]: output tensor slot count does not match batch outputs."};
+    }
+    for (const auto& ts : arg_lists) {
+      if (ts.size() != num_outputs) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: unequal output tensor count across batch."};
+      }
+    }
     for (size_t axis = 0; axis < num_outputs; ++axis) {
+      if (arg_lists[0][axis] == nullptr || !arg_lists[0][axis]->IsInitialized() || outputs[axis] == nullptr) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: null or uninitialized tensor in stack arguments."};
+      }
+      const auto expected_dtype = outputs[axis]->Type();
+      const size_t element_size = ortc::GetTensorElementByteSize(expected_dtype);
+      if (element_size == 0) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: unsupported output tensor type."};
+      }
       std::vector<ortc::TensorBase*> ts_ptrs;
       ts_ptrs.reserve(arg_lists.size());
-      std::vector<int64_t> shape = arg_lists[0][axis]->Shape();
-      size_t element_size = arg_lists[0][axis]->SizeInBytes() / arg_lists[0][axis]->NumberOfElement();
+      std::vector<int64_t> max_shape = arg_lists[0][axis]->Shape();
+
       bool is_same_shape = true;
       for (auto& ts : arg_lists) {
-        if (shape != ts[axis]->Shape()) {
+        if (ts[axis] == nullptr || !ts[axis]->IsInitialized() || ts[axis]->Type() != expected_dtype) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: mismatched or uninitialized tensor across batch."};
+        }
+        const auto& cur_shape = ts[axis]->Shape();
+        int64_t cur_elems = 0;
+        size_t cur_bytes = 0;
+        if (!ortc::TryComputeTensorSize(cur_shape, element_size, cur_elems, cur_bytes)) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: invalid or overflowing tensor shape."};
+        }
+        if (cur_elems > 0 && ts[axis]->DataRaw() == nullptr) {
+          return {kOrtxErrorInvalidArgument, "[StackTensors]: non-empty tensor has null data buffer."};
+        }
+        if (cur_shape != max_shape) {
           is_same_shape = false;
           auto dtype = ts[axis]->Type();
-          if (dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 &&
-            dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL) {
-            return {kOrtxErrorInvalidArgument, "[StackTensors]: shapes of tensors to stack are not the same."};
+          if (cur_shape.size() != max_shape.size() ||
+              (dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 &&
+               dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+               dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL)) {
+            return {kOrtxErrorInvalidArgument, "[StackTensors]: shapes of tensors to stack are not compatible."};
           }
-          if (IsGreaterShape(ts[axis]->Shape(), shape)) {
-            shape = ts[axis]->Shape();
+          for (size_t d = 0; d < max_shape.size(); ++d) {
+            max_shape[d] = (std::max)(max_shape[d], cur_shape[d]);
           }
         }
         ts_ptrs.push_back(ts[axis]);
       }
 
-      std::vector<int64_t> output_shape = shape;
-      output_shape.insert(output_shape.begin(), batch_size);
+      // Also detect items earlier than a later expansion whose shape differs from the final max_shape.
+      if (!is_same_shape && max_shape.empty()) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: scalar shapes cannot differ."};
+      }
+
+      std::vector<int64_t> output_shape = max_shape;
+      output_shape.insert(output_shape.begin(), static_cast<int64_t>(batch_size));
+      int64_t out_elems = 0;
+      size_t out_bytes = 0;
+      if (!ortc::TryComputeTensorSize(output_shape, element_size, out_elems, out_bytes)) {
+        return {kOrtxErrorInvalidArgument, "[StackTensors]: stacked tensor size overflows."};
+      }
+      const bool was_initialized = outputs[axis]->IsInitialized();
       std::byte* tensor_buf = outputs[axis]->AllocateRaw(output_shape);
-      auto ts_size = outputs[axis]->SizeInBytes() / batch_size;
+      if (!outputs[axis]->IsInitialized() ||
+          outputs[axis]->Shape() != output_shape ||
+          outputs[axis]->SizeInBytes() < out_bytes) {
+        return {was_initialized ? kOrtxErrorInvalidArgument : kOrtxErrorOutOfMemory,
+                "[StackTensors]: output tensor allocation does not match stacked shape."};
+      }
+      if (out_elems > 0 && tensor_buf == nullptr) {
+        return {kOrtxErrorOutOfMemory, "[StackTensors]: failed to allocate stacked output tensor."};
+      }
+      if (out_elems == 0) {
+        continue;
+      }
+      const size_t ts_size = out_bytes / batch_size;
       for (size_t i = 0; i < batch_size; ++i) {
         auto ts = ts_ptrs[i];
         const std::byte* ts_buff = reinterpret_cast<const std::byte*>(ts->DataRaw());
-        if (is_same_shape /* || ts->Shape() == std::vector<int64_t>(output_shape.begin() + 1, output_shape.end()) */) {
-          std::memcpy(tensor_buf + i * ts_size, ts_buff, ts_size);
+        if (is_same_shape || ts->Shape() == max_shape) {
+          if (ts_size > 0 && ts_buff != nullptr) {
+            std::memcpy(tensor_buf + i * ts_size, ts_buff, ts_size);
+          }
         } else {
           CopyOrPadTensor(output_shape.begin() + 1, output_shape.end(), ts->Shape().begin(), ts->Shape().end(),
-                          tensor_buf + i * ts_size, reinterpret_cast<const std::byte*>(ts->DataRaw()), element_size);
+                          tensor_buf + i * ts_size, ts_buff, element_size);
         }
       }
     }
