@@ -2839,6 +2839,96 @@ TEST(OrtxTokenizerTest, MinjaNotInSupportsObjectMembership) {
   EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), "{{ 'y' not in {'x': 1} }}"), "True");
 }
 
+TEST(OrtxTokenizerTest, MinjaInSearchesSubstringsOfStrings) {
+  OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, "data/phi-4-base");
+  ASSERT_EQ(tokenizer.Code(), kOrtxOK) << OrtxGetLastErrorMessage();
+
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{{ 'ell' in 'hello' }}|{{ 'xyz' in 'hello' }}|"
+                            "{{ 'ell' not in 'hello' }}|{{ 'xyz' not in 'hello' }}"),
+            "True|False|False|True");
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), "{{ '' in 'hello' }}|{{ 'hello' in '' }}|{{ 'ELL' in 'hello' }}"),
+            "True|False|False");
+  // Array membership still compares whole elements.
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), "{{ 'ab' in ['ab', 'c'] }}|{{ 'ab' in ['abc'] }}"), "True|False");
+
+  const std::string toggle = "{% if '/no_think' in text %}off{% else %}on{% endif %}";
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), toggle, R"({"text":"Be brief. /no_think"})"), "off");
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), toggle, R"({"text":"Be brief."})"), "on");
+}
+
+TEST(OrtxTokenizerTest, MinjaStringReplaceMethod) {
+  OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, "data/phi-4-base");
+  ASSERT_EQ(tokenizer.Code(), kOrtxOK) << OrtxGetLastErrorMessage();
+
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{{ 'a-b-c'.replace('-', '+') }}|{{ 'a-b-c'.replace('x', '+') }}|"
+                            "{{ 'a-b-c'.replace('-', '') }}"),
+            "a+b+c|a-b-c|abc");
+  // Matches do not overlap, and replaced text is not searched again.
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), "{{ 'aaa'.replace('aa', 'b') }}|{{ 'aa'.replace('a', 'aa') }}"),
+            "ba|aaaa");
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{{ 'a-b-c'.replace('-', '+', 1) }}|{{ 'a-b-c'.replace('-', '+', 0) }}|"
+                            "{{ 'a-b-c'.replace('-', '+', -1) }}|{{ 'a-b-c'.replace('-', '+', 9) }}"),
+            "a+b-c|a-b-c|a+b+c|a+b+c");
+  // An empty search string matches at every character boundary; a multi-byte character stays whole.
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{{ 'ab'.replace('', '-') }}|{{ 'ab'.replace('', '-', 2) }}|"
+                            "{{ ''.replace('', '-') }}|{{ 'h\xc3\xa9'.replace('', '-') }}"),
+            "-a-b-|-a-b|-|-h-\xc3\xa9-");
+
+  // Chained calls that protect one marker while removing another that it contains.
+  const std::string strip_toggle =
+      "{{ text.replace('</think>', '<_end_think>').replace('/think', '')"
+      ".replace('<_end_think>', '</think>') }}";
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), strip_toggle, R"({"text":"a</think>b /think c"})"), "a</think>b  c");
+
+  const std::string toggle = "{% if '/think' in text.replace('</think>', '') %}on{% else %}off{% endif %}";
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), toggle, R"({"text":"done</think>"})"), "off");
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(), toggle, R"({"text":"done</think> /think"})"), "on");
+}
+
+TEST(OrtxTokenizerTest, MinjaStringJoinMethod) {
+  OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, "data/phi-4-base");
+  ASSERT_EQ(tokenizer.Code(), kOrtxOK) << OrtxGetLastErrorMessage();
+
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{{ ', '.join(['a', 'b', 'c']) }}|{{ ''.join(['a', 'b']) }}|"
+                            "{{ '-'.join(['a']) }}|{{ '-'.join([]) }}|"),
+            "a, b, c|ab|a||");
+  // Tags collected in a loop, the way a template numbers several images.
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{% set ns = namespace(tags=[]) %}{% for i in range(count) %}"
+                            "{% set ns.tags = ns.tags + ['<image ' + (i + 1) | string + '>'] %}{% endfor %}"
+                            "{{ ' '.join(ns.tags) }}",
+                            R"({"count":3})"),
+            "<image 1> <image 2> <image 3>");
+
+  EXPECT_NE(RenderMinjaError(tokenizer.get(), "{{ '-'.join() }}")
+                .find("join method must have between 1 and 1 positional arguments"),
+            std::string::npos);
+  for (const char* template_str : {"{{ '-'.join('abc') }}", "{{ '-'.join(['a', 1]) }}", "{{ '-'.join({'a': 1}) }}"}) {
+    EXPECT_NE(RenderMinjaError(tokenizer.get(), template_str).find("join method expects an array of strings"),
+              std::string::npos)
+        << template_str;
+  }
+}
+
+TEST(OrtxTokenizerTest, MinjaStringReplaceRejectsInvalidArguments) {
+  OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, "data/phi-4-base");
+  ASSERT_EQ(tokenizer.Code(), kOrtxOK) << OrtxGetLastErrorMessage();
+
+  const char* templates[] = {"{{ 'abc'.replace('a') }}", "{{ 'abc'.replace('a', 'b', 1, 2) }}",
+                             "{{ 'abc'.replace('a', 'b', count=1) }}"};
+  for (const char* template_str : templates) {
+    EXPECT_NE(RenderMinjaError(tokenizer.get(), template_str)
+                  .find("replace method must have between 2 and 3 positional arguments"),
+              std::string::npos)
+        << template_str;
+  }
+}
+
 TEST(OrtxTokenizerTest, MinjaUndefinedObjectKeysSurviveEnumeration) {
   OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, "data/phi-4-base");
   ASSERT_EQ(tokenizer.Code(), kOrtxOK) << OrtxGetLastErrorMessage();

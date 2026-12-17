@@ -1842,6 +1842,15 @@ namespace minja
     }
   };
 
+  // Jinja's `in`: membership for arrays and objects, substring search when both sides are strings.
+  static bool in(const Value &value, const Value &container)
+  {
+    if (container.is_array() || container.is_object())
+      return container.contains(value);
+    return value.is_string() && container.is_string() &&
+           container.get<std::string>().find(value.get<std::string>()) != std::string::npos;
+  }
+
   class BinaryOpExpr : public Expression
   {
   public:
@@ -1983,9 +1992,9 @@ namespace minja
         case Op::Ge:
           return l >= r;
         case Op::In:
-          return (r.is_array() || r.is_object()) && r.contains(l);
+          return in(l, r);
         case Op::NotIn:
-          return !((r.is_array() || r.is_object()) && r.contains(l));
+          return !in(l, r);
         default:
           break;
         }
@@ -2074,6 +2083,44 @@ namespace minja
       end = s.find(sep, start);
     }
     result.push_back(s.substr(start));
+    return result;
+  }
+
+  // Python's str.replace: non-overlapping matches from the left, at most `count` of them; a negative count
+  // means no limit.
+  static std::string replace(const std::string &s, const std::string &before, const std::string &after, int64_t count)
+  {
+    std::string result;
+    size_t pos = 0;
+    if (before.empty())
+    {
+      // An empty search string matches at every character boundary, including both ends of the string.
+      while (count != 0)
+      {
+        result += after;
+        if (count > 0)
+          --count;
+        if (pos == s.size())
+          break;
+        auto next = pos + 1;
+        while (next < s.size() && (static_cast<unsigned char>(s[next]) & 0xC0) == 0x80)
+          ++next; // keep the continuation bytes of a UTF-8 sequence together
+        result.append(s, pos, next - pos);
+        pos = next;
+      }
+    }
+    else
+    {
+      for (auto match = s.find(before); match != std::string::npos && count != 0; match = s.find(before, pos))
+      {
+        result.append(s, pos, match - pos);
+        result += after;
+        pos = match + before.length();
+        if (count > 0)
+          --count;
+      }
+    }
+    result.append(s, pos, std::string::npos);
     return result;
   }
 
@@ -2263,6 +2310,33 @@ namespace minja
               res[i] = std::tolower(res[i]);
           }
           return res;
+        }
+        else if (method->get_name() == "replace")
+        {
+          vargs.expectArgs("replace method", {2, 3}, {0, 0});
+          auto before = vargs.args[0].get<std::string>();
+          auto after = vargs.args[1].get<std::string>();
+          auto count = vargs.args.size() == 3 ? vargs.args[2].get<int64_t>() : int64_t{-1};
+          return Value(replace(str, before, after, count));
+        }
+        else if (method->get_name() == "join")
+        {
+          // Python's str.join, which unlike the join filter does not convert its items to strings.
+          vargs.expectArgs("join method", {1, 1}, {0, 0});
+          const auto &items = vargs.args[0];
+          if (!items.is_array())
+            throw std::runtime_error("join method expects an array of strings");
+          std::string res;
+          for (size_t i = 0, n = items.size(); i < n; ++i)
+          {
+            const auto &item = items.at(i);
+            if (!item.is_string())
+              throw std::runtime_error("join method expects an array of strings");
+            if (i > 0)
+              res += str;
+            res += item.get<std::string>();
+          }
+          return Value(res);
         }
       }
       throw std::runtime_error("Unknown method: " + method->get_name());
