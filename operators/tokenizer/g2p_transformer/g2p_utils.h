@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -62,6 +63,10 @@ class G2PUtils {
       return {kOrtxErrorInternal, error.what()};
     } catch (const std::bad_alloc& error) {
       return {kOrtxErrorOutOfMemory, error.what()};
+    } catch (const std::bad_optional_access& error) {
+      return {kOrtxErrorInternal, error.what()};
+    } catch (const std::bad_variant_access& error) {
+      return {kOrtxErrorInternal, error.what()};
     }
   }
 };
@@ -100,6 +105,10 @@ class Unicode {
   std::unordered_map<char32_t, Character> characters_;
 };
 
+}  // namespace ort_extensions::english_g2p
+
+namespace ort_extensions::g2p {
+
 struct RegexMatch {
   size_t begin;
   size_t end;
@@ -120,4 +129,8 @@ class Regex {
   std::unique_ptr<Impl> impl_;
 };
 
+}  // namespace ort_extensions::g2p
+
+namespace ort_extensions::english_g2p {
+using g2p::Regex;
 }  // namespace ort_extensions::english_g2p

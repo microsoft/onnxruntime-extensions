@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 
 #include "g2p_vocab_lookup.h"
 #include "op_def_struct.h"
@@ -16,7 +16,7 @@ struct G2PTokenizer::Impl {
 };
 
 struct G2PPreparedInput::Impl {
-  std::shared_ptr<const void> owner;
+  std::shared_ptr<const G2PTokenizer::Impl> owner;
   std::unique_ptr<G2PTransformer::PreparedInput> input;
 };
 
@@ -30,20 +30,14 @@ G2PTokenizer::~G2PTokenizer() = default;
 G2PTokenizer::G2PTokenizer(G2PTokenizer&&) noexcept = default;
 G2PTokenizer& G2PTokenizer::operator=(G2PTokenizer&&) noexcept = default;
 
-OrtxStatus G2PTokenizer::Init(G2PLanguage language, const std::filesystem::path& g2p_resources,
+OrtxStatus G2PTokenizer::Init(std::string_view locale, const std::filesystem::path& g2p_resources,
                               const std::filesystem::path& model_config, G2PTokenizerOptions options) {
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     auto implementation = std::make_shared<Impl>();
-    switch (language) {
-      case G2PLanguage::English:
-        implementation->transformer = std::make_unique<G2PTransformerEnglish>();
-        break;
-      default:
-        return {kOrtxErrorNotImplemented, "G2P tokenizer: unsupported language"};
-    }
+    implementation->transformer = std::make_unique<G2PTransformerEnglish>();
     auto status = implementation->vocab_lookup.Init(model_config);
     if (!status.IsOk()) return status;
-    status = implementation->transformer->Init(g2p_resources, std::move(options));
+    status = implementation->transformer->Init(locale, g2p_resources, std::move(options));
     if (!status.IsOk()) return status;
     impl_ = std::move(implementation);
     return {};

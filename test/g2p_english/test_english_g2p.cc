@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 #include "g2p_transformer_english.h"
 #include "espeak_fallback.h"
 #include "c_api_utils.hpp"
@@ -144,9 +144,9 @@ TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
   for (const auto british : {false, true}) {
     const auto path = Assets();
     G2PTokenizerOptions defaults;
-    defaults.british = british;
+    const auto* locale = british ? "en-GB" : "en-US";
     G2PTransformerEnglish g2p;
-    const auto init = g2p.Init(path, defaults);
+    const auto init = g2p.Init(locale, path, defaults);
     ASSERT_TRUE(init.IsOk()) << init.ToString();
     for (const auto& fixture :
          detail::G2PUtils::LoadJson(Cases() / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
@@ -157,7 +157,7 @@ TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
         if (!fixture.at("version").is_null()) options.version = fixture.at("version").get<std::string>();
         options.preprocess = fixture.at("preprocess").get<bool>();
         configured = std::make_unique<G2PTransformerEnglish>();
-        const auto status = configured->Init(path, options);
+        const auto status = configured->Init(locale, path, options);
         ASSERT_TRUE(status.IsOk()) << status.ToString();
       }
       const auto result = Phonemize(configured ? *configured : g2p, fixture.at("input").get<std::string>(),
@@ -175,7 +175,7 @@ TEST(EnglishG2P, RejectsInvalidInputAndUnsupportedResources) {
   std::unique_ptr<G2PTransformer::PreparedInput> prepared;
   ortc::Tensor<int64_t> uninitialized(&CppAllocator::Instance());
   EXPECT_EQ(g2p.PreparePOSFeatures("text", prepared, uninitialized).Code(), kOrtxErrorInvalidArgument);
-  auto status = g2p.Init(Assets());
+  auto status = g2p.Init("en-US", Assets());
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   for (const auto& text : {std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3)}) {
     ortc::Tensor<int64_t> features(&CppAllocator::Instance());
@@ -186,14 +186,14 @@ TEST(EnglishG2P, RejectsInvalidInputAndUnsupportedResources) {
     EXPECT_FALSE(features);
   }
   EXPECT_FALSE(Phonemize(g2p, std::string(63, 'q'), ScoresForTags({"NN"})).tokens.empty());
-  status = g2p.Init(Assets() / "nonexistent");
+  status = g2p.Init("en-US", Assets() / "nonexistent");
   EXPECT_EQ(status.Code(), kOrtxErrorInvalidFile);
   EXPECT_FALSE(Phonemize(g2p, "The apple.", ScoresForTags({"DT", "NN", "."})).tokens.empty());
 }
 
 TEST(EnglishG2P, PreservesEmptyVersusUnsetAndConcurrentCalls) {
   G2PTransformerEnglish g2p;
-  const auto status = g2p.Init(Assets());
+  const auto status = g2p.Init("en-US", Assets());
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   EXPECT_TRUE(Phonemize(g2p, "", {}).tokens.empty());
   const auto empty = Phonemize(g2p, "[word](///)", ScoresForTags({"NN"}));
@@ -214,9 +214,9 @@ TEST(G2PTokenizer, MatchesReferenceTokensThroughVocabulary) {
   detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
   for (const bool british : {false, true}) {
     G2PTokenizerOptions defaults;
-    defaults.british = british;
+    const auto* locale = british ? "en-gb" : "en-US";
     G2PTokenizer tokenizer;
-    auto status = tokenizer.Init(G2PLanguage::English, Assets(), config_path, defaults);
+    auto status = tokenizer.Init(locale, Assets(), config_path, defaults);
     ASSERT_TRUE(status.IsOk()) << status.ToString();
     for (const auto& fixture :
          detail::G2PUtils::LoadJson(Cases() / (british ? "gb.fixtures.json" : "us.fixtures.json"))) {
@@ -227,7 +227,7 @@ TEST(G2PTokenizer, MatchesReferenceTokensThroughVocabulary) {
         if (!fixture.at("version").is_null()) options.version = fixture.at("version").get<std::string>();
         options.preprocess = fixture.at("preprocess").get<bool>();
         configured = std::make_unique<G2PTokenizer>();
-        status = configured->Init(G2PLanguage::English, Assets(), config_path, options);
+        status = configured->Init(locale, Assets(), config_path, options);
         ASSERT_TRUE(status.IsOk()) << status.ToString();
       }
       std::u32string phonemes;
@@ -261,17 +261,17 @@ TEST(G2PTokenizer, ReportsErrorsPreservesInitializationAndSupportsConcurrentCall
     if (!status.IsOk()) throw std::runtime_error(status.ToString());
     return std::vector<int64_t>(output.Data(), output.Data() + output.NumberOfElement());
   };
-  auto status = tokenizer.Init(G2PLanguage::English, Assets(), config_path);
+  auto status = tokenizer.Init("en-US", Assets(), config_path);
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   const auto scores = ScoresForTags({"DT", "NN", "."});
   const auto expected = run("The apple.", scores);
-  for (const auto language : {static_cast<G2PLanguage>(-1), static_cast<G2PLanguage>(100)}) {
+  for (const auto* language : {"", "en", "ja-JP", "en_US"}) {
     EXPECT_EQ(tokenizer.Init(language, Assets(), config_path).Code(), kOrtxErrorNotImplemented);
     EXPECT_EQ(run("The apple.", scores), expected);
   }
-  EXPECT_EQ(tokenizer.Init(G2PLanguage::English, Assets(), config_path / "missing").Code(), kOrtxErrorInvalidFile);
+  EXPECT_EQ(tokenizer.Init("en-US", Assets(), config_path / "missing").Code(), kOrtxErrorInvalidFile);
   EXPECT_EQ(run("The apple.", scores), expected);
-  EXPECT_EQ(tokenizer.Init(G2PLanguage::English, Assets() / "missing", config_path).Code(), kOrtxErrorInvalidFile);
+  EXPECT_EQ(tokenizer.Init("en-US", Assets() / "missing", config_path).Code(), kOrtxErrorInvalidFile);
   EXPECT_EQ(run("The apple.", scores), expected);
   ortc::Tensor<int64_t> invalid(&CppAllocator::Instance());
   EXPECT_EQ(Tokenize(tokenizer, std::string("\xc0\xaf", 2), invalid, {}).Code(), kOrtxErrorInvalidArgument);
@@ -291,7 +291,7 @@ TEST(G2PTokenizer, ReportsErrorsPreservesInitializationAndSupportsConcurrentCall
 TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
   const auto config = std::filesystem::path("data") / "kokoro_config.json";
   G2PTokenizer tokenizer;
-  ASSERT_TRUE(tokenizer.Init(G2PLanguage::English, Assets(), config).IsOk());
+  ASSERT_TRUE(tokenizer.Init("en-US", Assets(), config).IsOk());
   G2PPreparedInput apple, banana;
   ortc::Tensor<int64_t> apple_features(&CppAllocator::Instance());
   ortc::Tensor<int64_t> banana_features(&CppAllocator::Instance());
@@ -314,10 +314,10 @@ TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
   ortc::Tensor<int64_t> moved_from(&CppAllocator::Instance());
   EXPECT_EQ(tokenizer.Compute(apple, apple_scores, moved_from).Code(), kOrtxErrorInvalidArgument);
   G2PTokenizer other;
-  ASSERT_TRUE(other.Init(G2PLanguage::English, Assets(), config).IsOk());
+  ASSERT_TRUE(other.Init("en-US", Assets(), config).IsOk());
   ortc::Tensor<int64_t> foreign(&CppAllocator::Instance());
   EXPECT_EQ(other.Compute(moved, apple_scores, foreign).Code(), kOrtxErrorInvalidArgument);
-  EXPECT_EQ(tokenizer.Init(G2PLanguage::English, Assets() / "missing", config).Code(), kOrtxErrorInvalidFile);
+  EXPECT_EQ(tokenizer.Init("en-US", Assets() / "missing", config).Code(), kOrtxErrorInvalidFile);
   EXPECT_EQ(complete(tokenizer, moved, apple_scores), expected_apple);
   auto first = std::async(std::launch::async, [&] { return complete(tokenizer, moved, apple_scores); });
   auto second = std::async(std::launch::async, [&] { return complete(tokenizer, banana, banana_scores); });
@@ -325,7 +325,7 @@ TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
   EXPECT_EQ(second.get(), expected_banana);
   G2PTokenizer relocated = std::move(tokenizer);
   EXPECT_EQ(complete(relocated, moved, apple_scores), expected_apple);
-  ASSERT_TRUE(relocated.Init(G2PLanguage::English, Assets(), config).IsOk());
+  ASSERT_TRUE(relocated.Init("en-US", Assets(), config).IsOk());
   ortc::Tensor<int64_t> stale(&CppAllocator::Instance());
   EXPECT_EQ(relocated.Compute(moved, apple_scores, stale).Code(), kOrtxErrorInvalidArgument);
   EXPECT_FALSE(stale);
@@ -334,7 +334,7 @@ TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
 TEST(G2PTokenizer, RejectsInvalidScoresAndInvalidatesFailedPreparation) {
   G2PTokenizer tokenizer;
   ASSERT_TRUE(
-      tokenizer.Init(G2PLanguage::English, Assets(), std::filesystem::path("data") / "kokoro_config.json").IsOk());
+      tokenizer.Init("en-US", Assets(), std::filesystem::path("data") / "kokoro_config.json").IsOk());
   G2PPreparedInput prepared;
   ortc::Tensor<int64_t> features(&CppAllocator::Instance());
   ASSERT_TRUE(tokenizer.PreparePOSFeatures("The apple.", prepared, features).IsOk());
@@ -404,7 +404,7 @@ TEST(G2PTokenizer, CompletePipelineDoesNotRequireThePosModelFile) {
   std::ofstream(temporary / "espeak.json") << config.dump();
   ASSERT_FALSE(std::filesystem::exists(temporary / "tagger.onnx"));
   G2PTokenizer tokenizer;
-  auto status = tokenizer.Init(G2PLanguage::English, temporary, std::filesystem::path("data") / "kokoro_config.json");
+  auto status = tokenizer.Init("en-US", temporary, std::filesystem::path("data") / "kokoro_config.json");
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   G2PPreparedInput prepared;
   ortc::Tensor<int64_t> features(&CppAllocator::Instance());

@@ -3,20 +3,25 @@
 
 #pragma once
 
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 
 namespace ort_extensions {
 
 class G2PTransformer {
  public:
+  struct Initialization {};
+
   struct PreparedInput {
-    explicit PreparedInput(const G2PTransformer* transformer) : owner(transformer) {}
     virtual ~PreparedInput() = default;
-    const G2PTransformer* const owner;
+    const std::shared_ptr<const Initialization> initialization;
+
+   protected:
+    explicit PreparedInput(std::shared_ptr<const Initialization> state) : initialization(std::move(state)) {}
   };
 
   virtual ~G2PTransformer() = default;
-  virtual OrtxStatus Init(const std::filesystem::path& resources, G2PTokenizerOptions options) = 0;
+  virtual OrtxStatus Init(std::string_view locale, const std::filesystem::path& resources,
+                          G2PTokenizerOptions options) = 0;
   virtual OrtxStatus PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
                                         Ort::Custom::Tensor<int64_t>& pos_features) const = 0;
   virtual OrtxStatus Compute(const PreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores,

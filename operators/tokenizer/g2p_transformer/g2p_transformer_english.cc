@@ -160,26 +160,24 @@ EnglishG2PToken OutputToken(const Token& token) {
 }  // namespace
 
 struct G2PTransformerEnglish::Input final : G2PTransformer::PreparedInput {
-  explicit Input(const G2PTransformer* transformer) : PreparedInput(transformer) {}
-  std::shared_ptr<const void> initialization;
+  explicit Input(const std::shared_ptr<const Impl>& state);
   std::vector<Text> words;
   std::map<size_t, Feature> annotations;
   std::vector<LexicalToken> lexical;
 };
 
-struct G2PTransformerEnglish::Impl {
-  Impl(const std::filesystem::path& directory, G2PTokenizerOptions settings)
+struct G2PTransformerEnglish::Impl : Initialization {
+  Impl(const std::filesystem::path& directory, G2PTokenizerOptions settings, bool british)
       : options(std::move(settings)),
+        unknown(G2PUtils::FromUtf8(options.unknown)),
         unicode(G2PUtils::LoadJson(CheckedDirectory(directory) / "unicode.json")),
         frontend(directory, unicode),
-        pronouncer(directory, unicode, options.british),
-        fallback(directory, options.british, options.version, unicode),
+        pronouncer(directory, unicode, british),
+        fallback(directory, british, options.version, unicode),
         subtokens(
             G2PUtils::ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
                              U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
-                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
-    G2PUtils::FromUtf8(options.unknown);
-  }
+                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {}
 
   Text Preprocess(View input, std::vector<Text>& words, std::map<size_t, Feature>& features) const {
     const auto bytes = G2PUtils::ToUtf8(unicode.Trim(input, false));
@@ -423,13 +421,11 @@ struct G2PTransformerEnglish::Impl {
       Resolve(tokens, unicode);
   }
 
-  std::unique_ptr<Input> PreparePOSFeatures(const G2PTransformer* owner, std::string_view input) const {
-    auto prepared = std::make_unique<Input>(owner);
+  void PreparePOSFeatures(std::string_view input, Input& prepared) const {
     auto text = G2PUtils::FromUtf8(input);
-    if (options.preprocess) text = Preprocess(text, prepared->words, prepared->annotations);
+    if (options.preprocess) text = Preprocess(text, prepared.words, prepared.annotations);
     if (text.size() > 1000000) throw std::out_of_range("English G2P: exceeds spaCy's 1000000-character limit");
-    prepared->lexical = frontend.PreparePOSFeatures(text);
-    return prepared;
+    prepared.lexical = frontend.PreparePOSFeatures(text);
   }
 
   EnglishG2PResult Run(const Input& input, const ortc::Tensor<float>& pos_scores) const {
@@ -445,7 +441,6 @@ struct G2PTransformerEnglish::Impl {
     }
     if (!input.annotations.empty()) Align(input.words, input.annotations, tokens);
     std::vector<Token> folded;
-    const auto unknown = G2PUtils::FromUtf8(options.unknown);
     for (auto& token : tokens) {
       if (!folded.empty() && !token.is_head) {
         std::vector<Token> pair{std::move(folded.back()), std::move(token)};
@@ -469,6 +464,7 @@ struct G2PTransformerEnglish::Impl {
   }
 
   G2PTokenizerOptions options;
+  const Text unknown;
   Unicode unicode;
   Frontend frontend;
   Pronouncer pronouncer;
@@ -477,13 +473,22 @@ struct G2PTransformerEnglish::Impl {
   Regex subtokens;
 };
 
+G2PTransformerEnglish::Input::Input(const std::shared_ptr<const Impl>& state) : PreparedInput(state) {}
+
 G2PTransformerEnglish::G2PTransformerEnglish() = default;
 G2PTransformerEnglish::~G2PTransformerEnglish() = default;
 G2PTransformerEnglish::G2PTransformerEnglish(G2PTransformerEnglish&&) noexcept = default;
 G2PTransformerEnglish& G2PTransformerEnglish::operator=(G2PTransformerEnglish&&) noexcept = default;
-OrtxStatus G2PTransformerEnglish::Init(const std::filesystem::path& directory, G2PTokenizerOptions options) {
+OrtxStatus G2PTransformerEnglish::Init(std::string_view locale, const std::filesystem::path& directory,
+                                       G2PTokenizerOptions options) {
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    auto implementation = std::make_shared<Impl>(directory, std::move(options));
+    auto tag = std::string(locale);
+    for (auto& ch : tag) {
+      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+    }
+    if (tag != "en-us" && tag != "en-gb")
+      return {kOrtxErrorNotImplemented, "G2P tokenizer: supported locales are en-US and en-GB"};
+    auto implementation = std::make_shared<Impl>(directory, std::move(options), tag == "en-gb");
     impl_ = std::move(implementation);
     return {};
   });
@@ -495,8 +500,8 @@ OrtxStatus G2PTransformerEnglish::PreparePOSFeatures(std::string_view text, std:
   if (pos_features) return {kOrtxErrorInvalidArgument, "English G2P: feature output must be unallocated"};
   if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before PreparePOSFeatures"};
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    auto input = impl_->PreparePOSFeatures(this, text);
-    input->initialization = impl_;
+    auto input = std::make_unique<Input>(impl_);
+    impl_->PreparePOSFeatures(text, *input);
     const auto features = impl_->frontend.Features(input->lexical);
     auto* data = pos_features.Allocate({static_cast<int64_t>(input->lexical.size()), 6, 4});
     if (!features.empty()) {
@@ -512,11 +517,9 @@ OrtxStatus G2PTransformerEnglish::Transform(const PreparedInput& prepared, const
                                             EnglishG2PResult& result) const {
   result = {};
   if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before Compute"};
-  if (prepared.owner != this)
-    return {kOrtxErrorInvalidArgument, "English G2P: prepared input belongs to a different transformer"};
-  const auto& input = static_cast<const Input&>(prepared);
-  if (input.initialization.get() != impl_.get())
+  if (prepared.initialization.get() != impl_.get())
     return {kOrtxErrorInvalidArgument, "English G2P: prepared input belongs to a different initialization"};
+  const auto& input = static_cast<const Input&>(prepared);
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     result = impl_->Run(input, pos_scores);
     return {};

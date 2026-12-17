@@ -186,6 +186,36 @@ std::vector<Text> Unicode::Words(View value) const {
   return result;
 }
 
+}  // namespace ort_extensions::english_g2p
+
+namespace ort_extensions::g2p {
+namespace {
+
+auto AllocateMatchData(pcre2_code* code) {
+  std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)> data(
+      pcre2_match_data_create_from_pattern(code, nullptr), &pcre2_match_data_free);
+  if (!data) throw std::bad_alloc{};
+  return data;
+}
+
+std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, std::string_view value, size_t offset) {
+  const auto count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0,
+                                 data, nullptr);
+  if (count == PCRE2_ERROR_NOMATCH) return {};
+  if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
+  const auto* positions = pcre2_get_ovector_pointer(data);
+  RegexMatch result{positions[0], positions[1], {}};
+  for (int i = 0; i < count; ++i) {
+    result.groups.emplace_back(
+        positions[2 * i] == PCRE2_UNSET
+            ? ""
+            : std::string(value.substr(positions[2 * i], positions[2 * i + 1] - positions[2 * i])));
+  }
+  return result;
+}
+
+}  // namespace
+
 struct Regex::Impl {
   std::unique_ptr<pcre2_code, decltype(&pcre2_code_free)> code{nullptr, &pcre2_code_free};
 };
@@ -198,7 +228,7 @@ Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
   std::array<char, 32> unicode_version{};
   if (pcre2_config(PCRE2_CONFIG_UNICODE_VERSION, unicode_version.data()) < 0 ||
       std::string(unicode_version.data()) != "15.0.0") {
-    throw std::invalid_argument("English G2P: PCRE2 Unicode version must be 15.0.0");
+    throw std::invalid_argument("G2P: PCRE2 Unicode version must be 15.0.0");
   }
   int error = 0;
   PCRE2_SIZE offset = 0;
@@ -207,32 +237,22 @@ Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
   if (!impl_->code) {
     std::array<uint8_t, 256> message{};
     pcre2_get_error_message(error, message.data(), message.size());
-    throw std::invalid_argument("English G2P: regex at " + std::to_string(offset) + ": " +
+    throw std::invalid_argument("G2P: regex at " + std::to_string(offset) + ": " +
                                 reinterpret_cast<const char*>(message.data()));
   }
 }
+
 std::optional<RegexMatch> Regex::Find(std::string_view value, size_t offset) const {
-  std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)> data(
-      pcre2_match_data_create_from_pattern(impl_->code.get(), nullptr), &pcre2_match_data_free);
-  const auto count = pcre2_match(impl_->code.get(), reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0,
-                                 data.get(), nullptr);
-  if (count == PCRE2_ERROR_NOMATCH) return {};
-  if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
-  const auto* positions = pcre2_get_ovector_pointer(data.get());
-  RegexMatch result{positions[0], positions[1], {}};
-  for (int i = 0; i < count; ++i) {
-    result.groups.emplace_back(
-        positions[2 * i] == PCRE2_UNSET
-            ? ""
-            : std::string(value.substr(positions[2 * i], positions[2 * i + 1] - positions[2 * i])));
-  }
-  return result;
+  auto data = AllocateMatchData(impl_->code.get());
+  return Match(impl_->code.get(), data.get(), value, offset);
 }
+
 std::vector<RegexMatch> Regex::All(std::string_view value) const {
   std::vector<RegexMatch> result;
+  auto data = AllocateMatchData(impl_->code.get());
   size_t offset = 0;
   while (offset <= value.size()) {
-    auto match = Find(value, offset);
+    auto match = Match(impl_->code.get(), data.get(), value, offset);
     if (!match) break;
     offset = match->end;
     const bool empty = match->begin == match->end;
@@ -246,4 +266,4 @@ std::vector<RegexMatch> Regex::All(std::string_view value) const {
   return result;
 }
 
-}  // namespace ort_extensions::english_g2p
+}  // namespace ort_extensions::g2p

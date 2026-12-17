@@ -18,10 +18,7 @@ class Tensor;
 
 namespace ort_extensions {
 
-enum class G2PLanguage { English };
-
 struct G2PTokenizerOptions {
-  bool british = false;
   bool preprocess = true;
   std::string version;
   std::string unknown = "\xE2\x9D\x93";
@@ -52,7 +49,7 @@ class G2PTokenizer {
   G2PTokenizer(const G2PTokenizer&) = delete;
   G2PTokenizer& operator=(const G2PTokenizer&) = delete;
 
-  OrtxStatus Init(G2PLanguage language, const std::filesystem::path& g2p_resources,
+  OrtxStatus Init(std::string_view locale, const std::filesystem::path& g2p_resources,
                   const std::filesystem::path& model_config, G2PTokenizerOptions options = {});
 
   // Feature and ID outputs require unallocated CPU storage with live allocators.
@@ -63,6 +60,7 @@ class G2PTokenizer {
                      Ort::Custom::Tensor<int64_t>& input_ids) const;
 
  private:
+  friend class G2PPreparedInput;
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };

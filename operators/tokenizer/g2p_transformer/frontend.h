@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <array>
+
 #include "g2p_utils.h"
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 
 namespace ort_extensions::english_g2p {
 
@@ -23,20 +25,33 @@ class Frontend {
   void ApplyTags(std::vector<LexicalToken>& tokens, const Ort::Custom::Tensor<float>& scores) const;
 
  private:
+  struct RuleToken {
+    Text text;
+    std::optional<Text> norm;
+  };
+  struct Embedding {
+    uint32_t rows;
+    uint32_t seed;
+  };
   struct Exception {
     std::vector<Text> pattern;
-    std::string key;
   };
-  void Emit(std::vector<LexicalToken>& tokens, View text, const Json* rule = nullptr) const;
+  void Emit(std::vector<LexicalToken>& tokens, View text, const Text* norm = nullptr) const;
+  void EmitRule(std::vector<LexicalToken>& tokens, const RuleToken& rule) const;
   void Segment(std::vector<LexicalToken>& tokens, std::string span, bool special_cases) const;
   std::vector<LexicalToken> Tokenize(View text, bool special_cases) const;
   void Regroup(std::vector<LexicalToken>& tokens) const;
   uint64_t StringId(View value) const;
   const Unicode& unicode_;
-  Json config_;
   Regex prefix_, suffix_, infix_, url_;
+  std::array<Embedding, 6> embeddings_{};
+  std::unordered_map<uint64_t, Text> norms_;
+  std::unordered_map<Text, uint64_t> symbols_;
+  std::unordered_map<std::string, std::vector<RuleToken>> rules_;
   std::unordered_map<Text, std::vector<Exception>> exceptions_;
   std::vector<Text> labels_;
+
+  Frontend(const Unicode& unicode, const Json& config);
 };
 
 }  // namespace ort_extensions::english_g2p

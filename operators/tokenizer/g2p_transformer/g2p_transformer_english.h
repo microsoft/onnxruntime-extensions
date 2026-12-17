@@ -49,7 +49,8 @@ class G2PTransformerEnglish final : public G2PTransformer {
   G2PTransformerEnglish(const G2PTransformerEnglish&) = delete;
   G2PTransformerEnglish& operator=(const G2PTransformerEnglish&) = delete;
 
-  OrtxStatus Init(const std::filesystem::path& resources, G2PTokenizerOptions options = {}) override;
+  OrtxStatus Init(std::string_view locale, const std::filesystem::path& resources,
+                  G2PTokenizerOptions options = {}) override;
   OrtxStatus PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
                                 Ort::Custom::Tensor<int64_t>& pos_features) const override;
   OrtxStatus Compute(const PreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores,

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 #include "g2p_vocab_lookup.h"
 #include "c_api_utils.hpp"
 #include "gtest/gtest.h"

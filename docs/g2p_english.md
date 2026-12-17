@@ -34,20 +34,20 @@ changes to the parent project's cache.
 Reused Unicode libraries must match Unicode 15.0.0; initialization reports an
 incompatible version explicitly.
 
-Include [ortx_g2p_tokenizer.h](../include/ortx_g2p_tokenizer.h). Initialize with
-the language, prepared G2P resources, and the deployed checkpoint's
+Include [g2p_tokenizer.h](../shared/api/g2p_tokenizer.h) from the internal C++
+integration surface. Initialize with the BCP-47 locale (`en-US` or `en-GB`,
+case-insensitive), prepared G2P resources, and the deployed Kokoro checkpoint's
 local `config.json`. The configuration supplies `vocab`, `n_token`, and
 `plbert.max_position_embeddings`; no vocabulary IDs or vocabulary size are
 hardcoded.
 
 ```cpp
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 #include "c_api_utils.hpp"
 
 ort_extensions::G2PTokenizer tokenizer;
 ort_extensions::G2PTokenizerOptions options;
-options.british = false;
-auto status = tokenizer.Init(ort_extensions::G2PLanguage::English,
+auto status = tokenizer.Init("en-US",
                              resource_directory, model_config_path, options);
 if (!status.IsOk()) {
   throw std::runtime_error(status.ToString());
@@ -78,11 +78,12 @@ if (!status.IsOk()) {
 
 `N` counts linguistic tokens; `M` counts mapped phoneme IDs. For empty input,
 `PreparePOSFeatures` emits `[0, 6, 4]`: skip inference and pass either an unallocated scores
-tensor or an empty `[0, 50]` scores view to obtain `[0, 0]` IDs.
+tensor or an empty `[0, 50]` scores view to obtain an ID tensor of shape
+`[1, 2]` containing `{0, 0}`.
 
 `Init`, `PreparePOSFeatures`, and `Compute` return `OrtxStatus`, including an error message on failure.
 An unsuccessful `Init` leaves a previously initialized tokenizer unchanged;
-unsupported languages report an error rather than falling back to English.
+unsupported locales report an error rather than falling back to `en-US`.
 Each output tensor requires unallocated CPU storage with a live allocator.
 Reusing an already allocated tensor is rejected without changing its contents,
 because the existing eager tensor storage does not resize allocations.
@@ -95,6 +96,9 @@ Failed preparation clears this state. `Compute` rejects missing or moved-from
 state, state from an independently initialized tokenizer, and state invalidated
 by successful reinitialization. Failed reinitialization preserves existing state;
 moving the tokenizer also preserves it.
+
+This POS contract is English-specific. Other languages may need different
+auxiliary inference or none at all.
 
 The host must run the matching model on the features for that same request and
 preserve row order. `Compute` validates the score shape, data pointer, and finite
@@ -150,6 +154,8 @@ punctuation preservation, and Misaki-compatible phoneme substitutions.
 Neither Python nor the phonemizer Python package is required at runtime.
 Missing libraries, data, voices, or incompatible versions fail initialization
 explicitly. There is no alternative fallback silently selected on failure.
+Only load trusted deployments: `espeak.json` currently selects native code,
+and the engine version is checked after the library has been loaded.
 
 The module is cached per resource location, and eSpeak voice selection and
 phonemization are serialized because its C API uses global state. US and British
@@ -221,7 +227,8 @@ ID `0` at both ends and allocates an `int64` output of shape `[1, N + 2]`.
 The mapped IDs plus boundaries must fit the configured context length; for
 the standard 512-position checkpoint, 510 mapped content IDs are accepted and
 511 are rejected. The length check happens after unknown-symbol filtering.
-Empty or entirely unknown phoneme input produces `[0, 0]`. Malformed UTF-8
+Empty or entirely unknown phoneme input produces shape `[1, 2]` with values
+`{0, 0}`. Malformed UTF-8
 is an error, not an unknown symbol.
 
 No separate G2P-only public entrypoint is retained. The former
@@ -240,11 +247,13 @@ No separate G2P-only public entrypoint is retained. The former
 - `std::nullopt` represents unset values and remains distinct from an empty
   string. G2P does not populate timestamps.
 
-Options support British pronunciation, disabling annotation preprocessing,
-the version-dependent phoneme substitutions (`version="2.0"`), and an unknown
-marker. Defaults match the pinned source.
+Options control annotation preprocessing, the version-dependent phoneme
+substitutions (`version="2.0"`), and the unknown marker. Accent is selected by
+the locale, independently of these options. Linguistic JSON is loaded into
+typed tables during initialization, not read during inference.
 
 Inputs must fit the downstream model's single-pass mapped-ID limit.
+Token-aware chunking is deferred.
 The English transformer also enforces spaCy's 1,000,000 processed-character
 limit. There is no former pronunciation-network word-length limit.
 

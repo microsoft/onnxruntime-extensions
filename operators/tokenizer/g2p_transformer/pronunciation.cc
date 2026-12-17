@@ -100,20 +100,57 @@ Pronouncer::Pronouncer(const std::filesystem::path& directory, const Unicode& un
     throw std::invalid_argument("English G2P: incompatible number tables");
 }
 
-std::unordered_map<Text, Json> Pronouncer::ReadDictionary(const std::filesystem::path& path) const {
+Pronouncer::Dictionary Pronouncer::ReadDictionary(const std::filesystem::path& path) const {
   const auto data = G2PUtils::LoadJson(path);
-  std::unordered_map<Text, Json> result;
+  if (!data.is_object()) throw std::invalid_argument("English G2P: invalid pronunciation dictionary");
+  std::vector<std::pair<Text, Entry>> entries;
+  entries.reserve(data.size());
   for (const auto& item : data.items()) {
-    const auto key = G2PUtils::FromUtf8(item.key());
+    Entry entry;
+    const auto& value = item.value();
+    if (value.is_object()) {
+      Variants variants;
+      variants.reserve(value.size());
+      for (const auto& variant : value.items()) {
+        std::optional<Text> phonemes;
+        if (!variant.value().is_null())
+          phonemes = G2PUtils::FromUtf8(variant.value().get<std::string>());
+        variants.emplace_back(G2PUtils::FromUtf8(variant.key()), std::move(phonemes));
+      }
+      if (!FindVariant(variants, U"DEFAULT"))
+        throw std::invalid_argument("English G2P: dictionary variant has no DEFAULT");
+      entry = std::move(variants);
+    } else if (!value.is_null()) {
+      entry = G2PUtils::FromUtf8(value.get<std::string>());
+    }
+    entries.emplace_back(G2PUtils::FromUtf8(item.key()), std::move(entry));
+  }
+  Dictionary result;
+  result.reserve(entries.size());
+  for (const auto& [key, entry] : entries) {
     if (key.size() < 2) continue;
     const auto lower = unicode_.Lower(key), title = unicode_.Capitalize(key);
     if (key == lower && key != title)
-      result[title] = item.value();
+      result[title] = entry;
     else if (key == unicode_.Capitalize(lower))
-      result[lower] = item.value();
+      result[lower] = entry;
   }
-  for (const auto& item : data.items()) result[G2PUtils::FromUtf8(item.key())] = item.value();
+  for (auto& [key, entry] : entries) result.insert_or_assign(std::move(key), std::move(entry));
   return result;
+}
+
+const std::optional<Text>* Pronouncer::FindVariant(const Variants& variants, View tag) {
+  const auto found = std::find_if(variants.begin(), variants.end(), [tag](const auto& variant) {
+    return variant.first == tag;
+  });
+  return found == variants.end() ? nullptr : &found->second;
+}
+
+const Text& Pronouncer::RequiredGoldWord(const Text& word) const {
+  const auto found = gold_.find(word);
+  const auto* value = found == gold_.end() ? nullptr : std::get_if<Text>(&found->second);
+  if (!value) throw std::runtime_error("English G2P: missing or invalid required pronunciation");
+  return *value;
 }
 
 bool Pronouncer::Known(View word) const {
@@ -134,9 +171,10 @@ Pronunciation Pronouncer::Letters(View word) const {
   for (auto c : word) {
     if (!unicode_.Alpha(c)) continue;
     const auto found = gold_.find(unicode_.Upper(Text(1, c)));
-    if (found == gold_.end() || found->second.is_null()) return {};
-    if (!found->second.is_string()) throw std::runtime_error("English G2P: invalid letter dictionary entry");
-    value += G2PUtils::FromUtf8(found->second.get<std::string>());
+    if (found == gold_.end() || std::holds_alternative<std::monostate>(found->second)) return {};
+    const auto* phonemes = std::get_if<Text>(&found->second);
+    if (!phonemes) throw std::runtime_error("English G2P: invalid letter dictionary entry");
+    value += *phonemes;
   }
   value = *Stress(value, 0);
   const auto last = value.rfind(Secondary);
@@ -150,25 +188,28 @@ Pronunciation Pronouncer::Lookup(Text word, Text tag, std::optional<double> stre
     word = unicode_.Lower(word);
     proper = tag == U"NNP";
   }
-  const Json* entry = nullptr;
+  const Entry* entry = nullptr;
   auto found = gold_.find(word);
   int rating = 4;
   if (found != gold_.end()) entry = &found->second;
-  if ((!entry || entry->is_null()) && !proper) {
+  if ((!entry || std::holds_alternative<std::monostate>(*entry)) && !proper) {
     found = silver_.find(word);
     entry = found == silver_.end() ? nullptr : &found->second;
     rating = 3;
   }
-  if (entry && entry->is_object()) {
-    if (context && !context->following_vowel.has_value() && entry->contains("None"))
-      tag = U"None";
-    else if (!entry->contains(G2PUtils::ToUtf8(tag)))
-      tag = Parent(tag);
-    const auto variant = entry->find(G2PUtils::ToUtf8(tag));
-    entry = variant == entry->end() ? &entry->at("DEFAULT") : &*variant;
-  }
   std::optional<Text> value;
-  if (entry && !entry->is_null()) value = G2PUtils::FromUtf8(entry->get<std::string>());
+  if (entry) {
+    if (const auto* variants = std::get_if<Variants>(entry)) {
+      auto* selected = context && !context->following_vowel ? FindVariant(*variants, U"None") : nullptr;
+      if (!selected) selected = FindVariant(*variants, tag);
+      if (!selected) selected = FindVariant(*variants, Parent(tag));
+      if (!selected) selected = FindVariant(*variants, U"DEFAULT");
+      if (!selected) throw std::logic_error("English G2P: dictionary variant has no DEFAULT");
+      value = *selected;
+    } else if (const auto* phonemes = std::get_if<Text>(entry)) {
+      value = *phonemes;
+    }
+  }
   if (!value || (proper && !G2PUtils::Has(*value, Primary))) {
     const auto letters = Letters(word);
     if (letters.phonemes) return letters;
@@ -197,7 +238,7 @@ Pronunciation Pronouncer::Special(View word, View tag, std::optional<double> str
   if (word == U"am" || word == U"Am" || word == U"AM") {
     if (G2PUtils::StartsWith(tag, U"NN")) return Letters(word);
     if (!context.following_vowel.has_value() || word != U"am" || (stress && *stress > 0)) {
-      return {G2PUtils::FromUtf8(gold_.at(U"am").get<std::string>()), 4};
+      return {RequiredGoldWord(U"am"), 4};
     }
     return {U"\u0250m", 4};
   }
@@ -208,7 +249,7 @@ Pronunciation Pronouncer::Special(View word, View tag, std::optional<double> str
   if (word == U"I" && tag == U"PRP") return {U"\u02ccI", 4};
   if ((word == U"by" || word == U"By" || word == U"BY") && Parent(tag) == U"ADV") return {U"b\u02c8I", 4};
   if (word == U"to" || word == U"To" || (word == U"TO" && (tag == U"TO" || tag == U"IN"))) {
-    if (!context.following_vowel.has_value()) return {G2PUtils::FromUtf8(gold_.at(U"to").get<std::string>()), 4};
+    if (!context.following_vowel.has_value()) return {RequiredGoldWord(U"to"), 4};
     return {*context.following_vowel ? U"t\u028a" : U"t\u0259", 4};
   }
   if (word == U"in" || word == U"In" || (word == U"IN" && tag != U"NNP")) {
@@ -221,8 +262,12 @@ Pronunciation Pronouncer::Special(View word, View tag, std::optional<double> str
     return Lookup(U"versus", U"", {}, &context);
   }
   if (word == U"used" || word == U"Used" || word == U"USED") {
-    const auto key = (tag == U"VBD" || tag == U"JJ") && context.following_to ? "VBD" : "DEFAULT";
-    return {G2PUtils::FromUtf8(gold_.at(U"used").at(key).get<std::string>()), 4};
+    const auto key = (tag == U"VBD" || tag == U"JJ") && context.following_to ? U"VBD" : U"DEFAULT";
+    const auto found = gold_.find(U"used");
+    const auto* variants = found == gold_.end() ? nullptr : std::get_if<Variants>(&found->second);
+    const auto* value = variants ? FindVariant(*variants, key) : nullptr;
+    if (!value || !*value) throw std::runtime_error("English G2P: missing required 'used' pronunciation");
+    return {*value, 4};
   }
   return {};
 }

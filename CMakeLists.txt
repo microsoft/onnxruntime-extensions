@@ -496,8 +496,12 @@ endif()
 
 include(pcre2)
 include(utf8proc)
-file(GLOB g2p_TARGET_SRC CONFIGURE_DEPENDS
-  "operators/tokenizer/g2p_transformer/*.cc" "operators/tokenizer/g2p_transformer/*.h")
+set(g2p_TARGET_SRC
+  operators/tokenizer/g2p_transformer/espeak_fallback.cc
+  operators/tokenizer/g2p_transformer/frontend.cc
+  operators/tokenizer/g2p_transformer/g2p_transformer_english.cc
+  operators/tokenizer/g2p_transformer/g2p_utils.cc
+  operators/tokenizer/g2p_transformer/pronunciation.cc)
 list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
 
 # G2P contains exceptions at its entrypoints; do not change other operators' exception settings.
@@ -529,6 +533,7 @@ endif()
 # to ensure the libraries get built.
 add_library(noexcep_operators STATIC ${TARGET_SRC_NOEXCEPTION})
 add_library(ocos_operators STATIC ${TARGET_SRC})
+target_include_directories(ocos_operators PRIVATE "${PROJECT_SOURCE_DIR}/shared/api")
 # TODO: need to address the SDL warnings happens on custom operator code.
 # if (HAS_SDL)
 #   target_compile_options(ocos_operators PRIVATE "/sdl")

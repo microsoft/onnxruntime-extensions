@@ -5,7 +5,7 @@
 
 #include <unordered_map>
 
-#include "ortx_g2p_tokenizer.h"
+#include "g2p_tokenizer.h"
 
 namespace ort_extensions {
 

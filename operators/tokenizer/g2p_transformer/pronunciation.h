@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <variant>
+
 #include "g2p_utils.h"
 
 namespace ort_extensions::english_g2p {
@@ -44,7 +46,12 @@ class Pronouncer {
   Pronunciation operator()(const Token& token, const Context& context) const;
 
  private:
-  std::unordered_map<Text, Json> ReadDictionary(const std::filesystem::path& path) const;
+  using Variants = std::vector<std::pair<Text, std::optional<Text>>>;
+  using Entry = std::variant<std::monostate, Text, Variants>;
+  using Dictionary = std::unordered_map<Text, Entry>;
+  Dictionary ReadDictionary(const std::filesystem::path& path) const;
+  static const std::optional<Text>* FindVariant(const Variants& variants, View tag);
+  const Text& RequiredGoldWord(const Text& word) const;
   bool Known(View word) const;
   Pronunciation Letters(View word) const;
   Pronunciation Lookup(Text word, Text tag, std::optional<double> stress, const Context* context) const;
@@ -58,7 +65,7 @@ class Pronouncer {
   Text Year(View digits) const;
   const Unicode& unicode_;
   bool british_;
-  std::unordered_map<Text, Json> gold_, silver_;
+  Dictionary gold_, silver_;
   std::vector<Text> small_, scales_;
 };
 

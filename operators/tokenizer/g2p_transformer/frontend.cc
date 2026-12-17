@@ -5,6 +5,7 @@
 #include "frontend.h"
 
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <stdexcept>
 #include "op_def_struct.h"
@@ -76,55 +77,96 @@ Text WordShape(View text, const Unicode& unicode) {
 }  // namespace
 
 Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicode)
+    : Frontend(unicode, G2PUtils::LoadJson(directory / "tokenizer.json")) {}
+
+Frontend::Frontend(const Unicode& unicode, const Json& config)
     : unicode_(unicode),
-      config_(G2PUtils::LoadJson(directory / "tokenizer.json")),
-      prefix_(config_.at("prefix")),
-      suffix_(config_.at("suffix")),
-      infix_(config_.at("infix")),
-      url_(config_.at("url")) {
-  if (config_.at("embeddings").size() != 6 || config_.at("labels").size() != 50) {
+      prefix_(config.at("prefix").get<std::string>()),
+      suffix_(config.at("suffix").get<std::string>()),
+      infix_(config.at("infix").get<std::string>()),
+      url_(config.at("url").get<std::string>()) {
+  const auto& embeddings = config.at("embeddings");
+  const auto& labels = config.at("labels");
+  if (!embeddings.is_array() || embeddings.size() != embeddings_.size() ||
+      !labels.is_array() || labels.size() != 50) {
     throw std::invalid_argument("English G2P: incompatible tagger configuration");
   }
   const std::array<uint32_t, 6> rows{5000, 1000, 2500, 2500, 50, 50};
   for (size_t i = 0; i < rows.size(); ++i) {
-    if (config_.at("embeddings")[i].at("rows") != rows[i] || config_.at("embeddings")[i].at("seed") != 8 + i) {
+    const auto& embedding = embeddings.at(i);
+    if (embedding.at("rows") != rows[i] || embedding.at("seed") != 8 + i) {
       throw std::invalid_argument("English G2P: invalid hash-embedding parameters");
     }
+    embeddings_[i] = {rows[i], static_cast<uint32_t>(8 + i)};
   }
-  for (const auto& label : config_.at("labels")) labels_.push_back(G2PUtils::FromUtf8(label.get<std::string>()));
-  for (const auto& entry : config_.at("rules").items()) {
+  for (const auto& label : labels) labels_.push_back(G2PUtils::FromUtf8(label.get<std::string>()));
+  const auto& norms = config.at("norms");
+  const auto& symbols = config.at("symbols");
+  const auto& rules = config.at("rules");
+  if (!norms.is_object() || !symbols.is_object() || !rules.is_object()) {
+    throw std::invalid_argument("English G2P: invalid tokenizer lookup tables");
+  }
+  for (const auto& entry : norms.items()) {
+    const auto& key = entry.key();
+    uint64_t hash = 0;
+    const auto parsed = std::from_chars(key.data(), key.data() + key.size(), hash);
+    if (parsed.ec != std::errc{} || parsed.ptr != key.data() + key.size()) {
+      throw std::invalid_argument("English G2P: invalid normalization hash");
+    }
+    norms_.emplace(hash, G2PUtils::FromUtf8(entry.value().get<std::string>()));
+  }
+  for (const auto& entry : symbols.items())
+    symbols_.emplace(G2PUtils::FromUtf8(entry.key()), entry.value().get<uint64_t>());
+  // Keep the source iteration order for stable tie-breaking when compiling exceptions.
+  for (const auto& entry : rules.items()) {
+    if (!entry.value().is_array() || entry.value().empty())
+      throw std::invalid_argument("English G2P: empty or invalid tokenizer rule");
+    auto& parts = rules_[entry.key()];
+    for (const auto& token : entry.value()) {
+      auto text = G2PUtils::FromUtf8(token.at("text").get<std::string>());
+      if (text.empty()) throw std::invalid_argument("English G2P: empty tokenizer rule token");
+      const auto& norm = token.at("norm");
+      parts.push_back({std::move(text), norm.is_null()
+                                          ? std::nullopt
+                                          : std::optional<Text>{G2PUtils::FromUtf8(norm.get<std::string>())}});
+    }
     auto split = Tokenize(G2PUtils::FromUtf8(entry.key()), false);
     if (split.empty()) continue;
     Exception rule;
-    rule.key = entry.key();
     for (const auto& token : split) rule.pattern.push_back(token.text);
     exceptions_[rule.pattern.front()].push_back(std::move(rule));
   }
 }
 
-void Frontend::Emit(std::vector<LexicalToken>& tokens, View text, const Json* rule) const {
-  const auto bytes = G2PUtils::ToUtf8(text);
-  Text norm = unicode_.Lower(text);
-  const auto found = config_.at("norms").find(std::to_string(HashBytes(bytes)));
-  if (found != config_.at("norms").end()) norm = G2PUtils::FromUtf8(found->get<std::string>());
-  if (rule && !rule->at("norm").is_null()) norm = G2PUtils::FromUtf8(rule->at("norm").get<std::string>());
-  tokens.push_back({Text(text), std::move(norm), {}, {}});
+void Frontend::Emit(std::vector<LexicalToken>& tokens, View text, const Text* norm) const {
+  if (norm) {
+    tokens.push_back({Text(text), *norm, {}, {}});
+    return;
+  }
+  const auto found = norms_.find(HashBytes(G2PUtils::ToUtf8(text)));
+  tokens.push_back({Text(text), found == norms_.end() ? unicode_.Lower(text) : found->second, {}, {}});
+}
+
+void Frontend::EmitRule(std::vector<LexicalToken>& tokens, const RuleToken& rule) const {
+  Emit(tokens, rule.text, rule.norm ? &*rule.norm : nullptr);
 }
 
 void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string span, bool special_cases) const {
-  const auto& rules = config_.at("rules");
+  const auto has_rule = [&](const std::string& value) {
+    return special_cases && rules_.find(value) != rules_.end();
+  };
   std::vector<std::string> prefixes, suffixes;
-  while (!span.empty() && !(special_cases && rules.contains(span))) {
+  while (!span.empty() && !has_rule(span)) {
     const auto prefix = prefix_.Find(span);
     const size_t left = prefix && prefix->begin == 0 ? prefix->end : 0;
-    if (left && left < span.size() && special_cases && rules.contains(span.substr(left))) {
+    if (left && left < span.size() && special_cases && has_rule(span.substr(left))) {
       prefixes.push_back(span.substr(0, left));
       span.erase(0, left);
       break;
     }
     const auto suffix = suffix_.Find(std::string_view(span).substr(left));
     const size_t right = suffix && suffix->end == span.size() - left ? suffix->end - suffix->begin : 0;
-    if (right && right < span.size() && special_cases && rules.contains(span.substr(0, span.size() - right))) {
+    if (right && right < span.size() && special_cases && has_rule(span.substr(0, span.size() - right))) {
       suffixes.push_back(span.substr(span.size() - right));
       span.resize(span.size() - right);
       break;
@@ -137,9 +179,9 @@ void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string span, bool
   for (const auto& prefix : prefixes) Emit(tokens, G2PUtils::FromUtf8(prefix));
   if (!span.empty()) {
     const auto url = url_.Find(span);
-    if (special_cases && rules.contains(span)) {
-      for (const auto& token : rules.at(span))
-        Emit(tokens, G2PUtils::FromUtf8(token.at("text").get<std::string>()), &token);
+    const auto rule = special_cases ? rules_.find(span) : rules_.end();
+    if (rule != rules_.end()) {
+      for (const auto& token : rule->second) EmitRule(tokens, token);
     } else if (url && url->begin == 0) {
       Emit(tokens, G2PUtils::FromUtf8(span));
     } else {
@@ -208,16 +250,15 @@ void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
     const auto end = found->second;
     Text text;
     for (size_t j = i; j < end; ++j) text += tokens[j].text + (j + 1 < end ? tokens[j].whitespace : U"");
-    const auto rule = config_.at("rules").find(G2PUtils::ToUtf8(text));
-    if (rule == config_.at("rules").end()) {
+    const auto rule = rules_.find(G2PUtils::ToUtf8(text));
+    if (rule == rules_.end()) {
       while (i < end) result.push_back(std::move(tokens[i++]));
       continue;
     }
     size_t cursor = 0;
-    for (const auto& item : *rule) {
-      const auto part = G2PUtils::FromUtf8(item.at("text").get<std::string>());
-      Emit(result, part, &item);
-      cursor += part.size();
+    for (const auto& item : rule->second) {
+      EmitRule(result, item);
+      cursor += item.text.size();
       if (cursor < text.size() && text[cursor] == U' ') {
         result.back().whitespace = U" ";
         ++cursor;
@@ -231,9 +272,8 @@ void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
 
 uint64_t Frontend::StringId(View value) const {
   if (value.empty()) return 0;
-  const auto bytes = G2PUtils::ToUtf8(value);
-  const auto reserved = config_.at("symbols").find(bytes);
-  return reserved == config_.at("symbols").end() ? HashBytes(bytes) : reserved->get<uint64_t>();
+  const auto reserved = symbols_.find(Text(value));
+  return reserved == symbols_.end() ? HashBytes(G2PUtils::ToUtf8(value)) : reserved->second;
 }
 
 std::vector<int64_t> Frontend::Features(const std::vector<LexicalToken>& tokens) const {
@@ -250,9 +290,9 @@ std::vector<int64_t> Frontend::Features(const std::vector<LexicalToken>& tokens)
         static_cast<uint64_t>(
             std::all_of(token.text.begin(), token.text.end(), [&](auto c) { return unicode_.Space(c); }))};
     for (size_t i = 0; i < features.size(); ++i) {
-      const auto& embedding = config_.at("embeddings")[i];
-      for (auto hash : HashFeature(features[i], embedding.at("seed").get<uint32_t>())) {
-        result.push_back(hash % embedding.at("rows").get<uint32_t>());
+      const auto& embedding = embeddings_[i];
+      for (auto hash : HashFeature(features[i], embedding.seed)) {
+        result.push_back(hash % embedding.rows);
       }
     }
   }
