@@ -19,7 +19,7 @@ remove this helper.
 
 An application initializes the helper only when it needs English G2P.
 Linguistic resources are needed for `Init`, not for building the library or
-using unrelated operators. The host separately loads and executes the exported
+using unrelated operators. The host separately loads and executes the matching
 POS model. The model file is not opened by Extensions initialization or preparation.
 
 The code requires C++17. Its sources enable exceptions locally, including when
@@ -141,10 +141,12 @@ pin. Fixtures explicitly supply Misaki's `EspeakFallback` from this revision.
 
 ### eSpeak runtime
 
-Preparation uses `espeakng-loader==0.2.4` and `phonemizer-fork==3.3.2`. It copies
-the native eSpeak binary and language data into `espeak/` and writes the relative
-paths and engine version to `espeak.json`. Deploy these together with the other
-resources; the binary must match the application's OS and architecture.
+Deploy the native eSpeak binary and its matching language data together with
+`espeak.json`, which identifies the library/data paths and required engine
+version. The binary must match the application's OS and architecture. This
+adapter calls the external engine; it does not implement eSpeak's pronunciation
+engine or synthesis algorithms. It handles library lifetime, synchronization,
+punctuation preservation, and Misaki-compatible phoneme substitutions.
 Neither Python nor the phonemizer Python package is required at runtime.
 Missing libraries, data, voices, or incompatible versions fail initialization
 explicitly. There is no alternative fallback silently selected on failure.
@@ -174,20 +176,19 @@ with width 96. The exported graph has 167 ONNX nodes, including six `MatMul`
 nodes; graph-node count is not the neural-layer count. Python runs this small
 network through Thinc's NumPy/Cython backend, not PyTorch.
 
-Resource preparation uses Python 3.12 and downloads pinned upstream source.
-It exports the installed small spaCy model, verifies source/Unicode checksums
-and exported model predictions, and bundles the platform's native eSpeak data.
-The manifest records versions and output checksums.
+The deployment boundary is a Kokoro model distribution containing the synthesis
+graph, matching POS graph, linguistic JSON resources, manifest, voice resources,
+and licenses. eSpeak must also be provided for the target platform. Extensions
+does not download, export, or generate these assets.
 
-```powershell
-py -3.12 -m venv build_g2p\venv
-.\build_g2p\venv\Scripts\python.exe -m pip install -r tools\g2p\requirements.txt
-.\build_g2p\venv\Scripts\python.exe tools\g2p\prepare.py build_g2p\assets
-```
+The linguistic files are fixed data: `unicode.json`, `tokenizer.json`,
+`numbers.json`, the selected accent's gold/silver dictionaries, `manifest.json`,
+and `espeak.json`. The manifest identifies their compatible reference versions.
+No Python installation, spaCy package, model exporter, or fixture generator is
+required to build Extensions or load an already-prepared deployment.
 
-Deploy the JSON resources, POS ONNX model, eSpeak bundle, and accompanying licenses.
-The reference source directory and original Unicode input file are preparation
-inputs rather than runtime dependencies.
+Model export and package authoring are outside this repository. A deployment
+need not contain upstream Python reference source or Unicode source-data files.
 
 ## Components and output
 
@@ -249,27 +250,25 @@ limit. There is no former pronunciation-network word-length limit.
 
 ## Tests
 
-Generate assets and reference fixtures under the normal test data tree:
+Fixed reference input/output examples are checked into
+`test/data/g2p_english_cases`: American and British phonemes/token records,
+frontend tokens/feature hashes, and direct eSpeak cases. These are test inputs
+and expected answers, not code that computes its own expected results.
 
-```powershell
-.\build_g2p\venv\Scripts\python.exe tools\g2p\prepare.py test\data\g2p_english
-.\build_g2p\venv\Scripts\python.exe test\g2p_english\generate_fixtures.py
-```
-
-The fixture generator is test-only. Once data exists, running the native tests
-does not require Python or the export toolchain. Configure with
-`OCOS_ENABLE_CTEST=ON` and a matching test runtime through `ONNXRUNTIME_LIB_DIR`
-or the existing `onnxruntime` target:
+Place the deployed linguistic/eSpeak resources from the model distribution (or
+an existing local resource bundle) in `test/data/g2p_english`. Configure with
+`OCOS_ENABLE_CTEST=ON`. The POS graph is not needed for Extensions tests, and
+the G2P test target does not link to an ONNX Runtime library:
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test
 ctest --test-dir build -C Release -R "^g2p_english_test$" --output-on-failure
 ```
 
-Tests use the shared `add_test_target` harness and `data/g2p_english` fixtures,
+Tests use the shared `add_test_target` harness and its normal test data,
 including the harness's normal data copying and iOS/XCTest handling. There is
 no G2P-specific test-data environment variable. The parity target is configured
-only when the prepared fixtures and test runtime exist; CMake reports missing
+only when the external linguistic/eSpeak resource configuration exists; CMake reports missing
 prerequisites without blocking ordinary library builds or unrelated tests.
 Once configured, missing/corrupt resources fail explicitly.
 
@@ -277,10 +276,13 @@ Checks cover both accents, all internal token fields, all English tokenizer
 exceptions, POS features/tags, malformed input, initialization/error semantics,
 and concurrency. The two-stage pipeline is also checked against IDs assembled
 from the independent reference token fixtures and a standard Kokoro vocabulary.
-Model execution lives in the test-only host implementation, not the library.
+Tests encode the fixed reference POS tags as one-hot scores and pass those
+scores directly into the native API. No model is run to manufacture expected
+answers or supply tags during an Extensions test. GenAI owns live POS inference
+and end-to-end inference validation.
 Additional cases check interleaved requests, moved/stale/foreign prepared state,
 missing or malformed/nonfinite scores, empty-input inference skipping, and
-initialization from linguistic resources without the POS model file.
+completion from linguistic resources without the POS model file.
 The ordinary `ocos_test` suite checks vocabulary lookup, configuration changes,
 exact context limits, malformed input, and uninitialized use without model
 files or a linked ONNX Runtime library.

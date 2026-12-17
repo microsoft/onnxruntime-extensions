@@ -8,7 +8,7 @@
           "commitHash": "e820629b96334db28227df37f280e4836d46fadb",
           "repositoryUrl": "https://github.com/hexgrad/misaki.git"
         },
-        "comments": "Native English G2P behavior and optional offline reference resources."
+        "comments": "Native English G2P behavior and fixed reference input/output cases."
       }
     },
     {
@@ -23,23 +23,12 @@
     },
     {
       "component": {
-        "type": "other",
-        "other": {
-          "name": "espeakng-loader",
-          "version": "0.2.4",
-          "downloadUrl": "https://pypi.org/project/espeakng-loader/0.2.4/"
-        },
-        "comments": "Preparation-only platform library and language-data distribution."
-      }
-    },
-    {
-      "component": {
         "type": "git",
         "git": {
           "commitHash": "92bd042502668c305bccd938d6e9c5997dcd463d",
           "repositoryUrl": "https://github.com/explosion/spaCy.git"
         },
-        "comments": "spaCy 3.8.5 tokenizer behavior and exported English POS model."
+        "comments": "spaCy 3.8.5 tokenizer behavior and fixed reference input/output cases."
       }
     },
     {
@@ -49,7 +38,7 @@
           "commitHash": "037c264eb7fc607387025f5dc6f68d738c972405",
           "repositoryUrl": "https://github.com/explosion/thinc.git"
         },
-        "comments": "Thinc 8.3.6 hashing and POS model export."
+        "comments": "Thinc 8.3.6 hashing compatibility."
       }
     },
     {
@@ -59,7 +48,7 @@
           "commitHash": "6ae58beca071f13ccfed31d03b3f479ab520639b",
           "repositoryUrl": "https://github.com/PCRE2Project/pcre2.git"
         },
-        "comments": "PCRE2 10.44, optional English G2P only."
+        "comments": "PCRE2 10.44, English G2P Unicode regular expressions."
       }
     },
     {
@@ -69,7 +58,7 @@
           "commitHash": "1cb28a66ca79a0845e99433fd1056257456cef8b",
           "repositoryUrl": "https://github.com/JuliaStrings/utf8proc.git"
         },
-        "comments": "utf8proc 2.8.0 / Unicode 15.0, optional English G2P only."
+        "comments": "utf8proc 2.8.0 / Unicode 15.0, English G2P normalization and encoding."
       }
     },
     {

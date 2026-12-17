@@ -35,18 +35,18 @@ Misaki e820629b96334db28227df37f280e4836d46fadb
 https://github.com/hexgrad/misaki
 
 The English G2P pronunciation and token processing have been adapted to C++.
-Misaki's dictionaries and pinned reference source are used by the optional
-offline resource preparation tool. Misaki is licensed under Apache-2.0;
+The fixed test input/output examples were recorded from the pinned Misaki
+reference. Deployment dictionaries are supplied separately with the model's
+linguistic resources. Misaki is licensed under Apache-2.0;
 the complete Apache License, Version 2.0 is reproduced later in this file.
 
-eSpeak NG 1.52 and espeakng-loader 0.2.4
+eSpeak NG 1.52
 https://github.com/espeak-ng/espeak-ng
-https://github.com/thewh1teagle/espeakng-loader
 
 The English pronunciation fallback dynamically loads the external eSpeak NG
-native library. Resource preparation copies its platform binary and language
-data from espeakng-loader. eSpeak NG is GPL-3.0-or-later, not MIT. The prepared
-bundle includes espeak.COPYING with the complete GPL license. Redistributors
+native library. The deployment must supply its platform binary and matching
+language data. eSpeak NG is GPL-3.0-or-later, not MIT. A redistributed eSpeak
+bundle must include the complete GPL license. Redistributors
 must meet the applicable license and corresponding-source requirements;
 dynamic loading does not by itself remove these obligations.
 
