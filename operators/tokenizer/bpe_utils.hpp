@@ -773,6 +773,16 @@ class PreTokenizerWithRegEx {
     return res;
   }
 
+  // "\p{N}+"
+  std::u32string_view Match_Number_Run_Pattern() {
+    if (m_text.empty() || !IsN(m_text[0])) return {};
+    size_t i = 1;
+    while (i < m_text.size() && IsN(m_text[i])) ++i;
+    std::u32string_view res = m_text.substr(0, i);
+    m_text = m_text.substr(i);
+    return res;
+  }
+
   // "(\p{N})"
   std::u32string_view Match_General_Pattern_1() {
 
@@ -816,6 +826,7 @@ class PreTokenizerWithRegEx {
         {R"(\s+(?!\S)|\s+)", &PreTokenizerWithRegEx::Match_GPT2_Pattern_4},
         {R"(\s+(?!\S)|\s)", &PreTokenizerWithRegEx::Match_GPT2_Pattern_4},
         {R"(\p{N}{1,3})", &PreTokenizerWithRegEx::Match_LLAMA3_Pattern_3},
+        {R"(\p{N}+)", &PreTokenizerWithRegEx::Match_Number_Run_Pattern},
         {R"(\s*[\r\n]+)", &PreTokenizerWithRegEx::Match_LLAMA3_Pattern_5},
         {R"(\s*[\r\n])", &PreTokenizerWithRegEx::Match_LLAMA3_Pattern_5},
         {R"(\p{N})", &PreTokenizerWithRegEx::Match_General_Pattern_1},
