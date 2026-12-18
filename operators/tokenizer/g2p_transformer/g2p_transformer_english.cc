@@ -416,16 +416,8 @@ G2PTransformerEnglish::G2PTransformerEnglish(const std::filesystem::path& resour
 G2PTransformerEnglish::~G2PTransformerEnglish() = default;
 
 std::unique_ptr<G2PTransformer::PreparedInput> G2PTransformerEnglish::PreparePOSFeatures(
-    std::string_view text, size_t max_tokens, ortc::Tensor<int64_t>& pos_features) const {
+    std::string_view text, ortc::Tensor<int64_t>& pos_features) const {
   auto input = impl_->PreparePOSFeatures(text);
-  // Whitespace tokens never produce phonemes; a word or punctuation token normally produces at least one.
-  const auto spoken = std::count_if(input->lexical.begin(), input->lexical.end(), [&](const LexicalToken& token) {
-    return !std::all_of(token.text.begin(), token.text.end(), [&](char32_t c) { return impl_->unicode.Space(c); });
-  });
-  if (static_cast<size_t>(spoken) > max_tokens) {
-    throw std::out_of_range("English G2P: " + std::to_string(spoken) + " tokens exceed the model's limit of " +
-                            std::to_string(max_tokens));
-  }
   const auto features = impl_->frontend.Features(input->lexical);
   auto* data = pos_features.Allocate({static_cast<int64_t>(input->lexical.size()), 6, 4});
   if (!features.empty()) {
