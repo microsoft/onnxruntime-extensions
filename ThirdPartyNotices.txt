@@ -39,6 +39,15 @@ reference. Deployment dictionaries are supplied separately with the model's
 linguistic resources. Misaki is licensed under Apache-2.0;
 the complete Apache License, Version 2.0 is reproduced later in this file.
 
+eSpeak NG 1.52
+https://github.com/espeak-ng/espeak-ng
+
+The English pronunciation fallback dynamically loads the external eSpeak NG
+native library supplied by the application. eSpeak NG is GPL-3.0-or-later, not
+MIT. A redistributed eSpeak bundle must include the complete GPL license.
+Redistributors must meet the applicable license and corresponding-source
+requirements; dynamic loading does not by itself remove these obligations.
+
 spaCy 3.8.5, Thinc 8.3.6, en_core_web_sm 3.8.0
 https://github.com/explosion/spaCy
 https://github.com/explosion/thinc

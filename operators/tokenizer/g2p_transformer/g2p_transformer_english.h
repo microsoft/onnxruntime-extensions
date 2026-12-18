@@ -9,11 +9,12 @@
 
 namespace ort_extensions {
 
-// Misaki-compatible English G2P with Kokoro's settings: default phoneme version,
-// annotation preprocessing, and unresolved words left empty.
+// Misaki-compatible English G2P with Kokoro's settings: default phoneme version and annotation
+// preprocessing. Unresolved words use eSpeak NG when espeak_library is set and are otherwise left empty.
 class G2PTransformerEnglish final : public G2PTransformer {
  public:
-  G2PTransformerEnglish(const std::filesystem::path& resources, bool british);
+  G2PTransformerEnglish(const std::filesystem::path& resources, bool british,
+                        const std::filesystem::path& espeak_library = {});
   ~G2PTransformerEnglish() override;
 
   std::unique_ptr<PreparedInput> PreparePOSFeatures(std::string_view text,

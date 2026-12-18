@@ -1,0 +1,11 @@
+[
+{"text":"Dr. Smith can't attend at 3:15 p.m.; he'll arrive tomorrow.","us":"dˈɑktəɹ smˈɪθ kˈænt ətˈɛnd æt θɹˈi:fˈɪftin pˌiˈɛm; hil əɹˈIv təmˈɑɹO.","gb":"dˈɒktə smˈɪθ kˈɑːnt ətˈɛnd at θɹˈiː:fˈɪftiːn pˌiːˈɛm; hiːl əɹˈIv tʊmˈɒɹQ."},
+{"text":"U.S.A. CPU NASA Ph.D. XMLParser fooBar well-known x2y foo/bar","us":"jˌuˌɛsˈA sˌipˌijˈu nˈæsə pˌiˌAʧdˈi ˌɛksˌɛmˈɛl pˈɑɹsəɹ fˈu bˈɑɹ wˌɛlnˈOn ˈɛkstəwˈI fˈu slˈæʃ bˈɑɹ","gb":"jˌuːˌɛsˈA sˌiːpˌiːjˈuː nˈasə pˌiːˌAʧdˈiː ˌɛksˌɛmˈɛl pˈɑːsə fˈuː bˈɑː wˌɛlnˈQn ˈɛkstəwˈI fˈuː slˈaʃ bˈɑː"},
+{"text":"  Hello  world.\tNext\nline!  ","us":"həlˈO wˈɜɹld.nˈɛkst lˈIn!","gb":"həlˈQ wˈɜːld.nˈɛkst lˈIn!"},
+{"text":"Hello\u00a0world.\r\nNext\u2003line.","us":"həlˈO wˈɜɹld.nˈɛkst lˈIn.","gb":"həlˈQ wˈɜːld.nˈɛkst lˈIn."},
+{"text":"café naïve １２３","us":"kæfˈA nIˈiv wˈʌn hˈʌndɹəd twˈɛnti θɹˈi","gb":"kafˈA nIˈiːv wˈʌn hˈʌndɹəd twˈɛnti θɹˈiː"},
+{"text":"Café cafe\u0301, Straße İstanbul ΟΣ.","us":"kæfˈA kˈAf, stɹˈAs ˌɪstˌænbˈʊl ˈOmɪkɹənsˈɪɡmə.","gb":"kafˈA kˈAf, stɹˈAs ˌɪstˌanbˈʊl ˈQmɪkɹənsˈɪɡmə."},
+{"text":"ＡＢＣ ﬁ ²³ ① ١٢٣","us":"ˌAbˌisˈi fˌI twˈɛnti θɹˈi wˈʌn wˈʌn hˈʌndɹəd twˈɛnti θɹˈi","gb":"ˌAbˌiːsˈiː fˌI twˈɛnti θɹˈiː wˈʌn wˈʌn hˈʌndɹəd twˈɛnti θɹˈiː"},
+{"text":"test@example.com https://example.com/a a\u0301://example.com cafe\u0301@example.com","us":"tˈɛst æt ɪɡzˈæmpəl dˌɑt kˈɑm ˌAʧtˌitˈipˌiˈɛs:slˈæʃslæʃ ɛɡzˈæmpᵊl.kˈɑm slˈæʃ ˈA ˈæ:slˈæʃslæʃ ɛɡzˈæmpᵊl.kˈɑm kˈAf æt ɛɡzˈæmpᵊl.kˈɑm","gb":"tˈɛst at ɪɡzˈɑːmpᵊl dˌɒt kˈɒm ˌAʧtˌiːtˈiːpˌiːˈɛs:slˈaʃslaʃ ɛɡzˈampᵊl.kˈɒm slˈaʃ ˈA ˈa:slˈaʃslaʃ ɛɡzˈampᵊl.kˈɒm kˈAf at ɛɡzˈampᵊl.kˈɒm"},
+{"text":"blorptastic zzyzx quuxify","us":"blɔɹptˈAstɪk zˈizˈɪzks kwˈʌksᵻfˌI","gb":"blɔːptˈAstɪk zˈɛdzˈɪzks kwˈʌksɪfˌI"}
+]

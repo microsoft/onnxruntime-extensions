@@ -5,6 +5,7 @@
 #include "g2p_transformer_english.h"
 #include "frontend.h"
 #include "pronunciation.h"
+#include "espeak_fallback.h"
 #include "op_def_struct.h"
 
 #include <algorithm>
@@ -147,14 +148,16 @@ struct G2PTransformerEnglish::Input final : G2PTransformer::PreparedInput {
 };
 
 struct G2PTransformerEnglish::Impl {
-  Impl(const std::filesystem::path& directory, bool british)
+  Impl(const std::filesystem::path& directory, bool british, const std::filesystem::path& espeak_library)
       : unicode(G2PUtils::LoadJson(CheckedDirectory(directory) / "unicode.json")),
         frontend(directory, unicode),
         pronouncer(directory, unicode, british),
         subtokens(
             G2PUtils::ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
                              U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
-                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {}
+                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
+    if (!espeak_library.empty()) fallback.emplace(directory, espeak_library, british, unicode);
+  }
 
   Text Preprocess(View input, std::vector<Text>& words, std::map<size_t, Feature>& features) const {
     const auto bytes = G2PUtils::ToUtf8(unicode.Trim(input, false));
@@ -327,10 +330,12 @@ struct G2PTransformerEnglish::Impl {
     if (!group.compound) {
       auto& token = tokens.front();
       if (!token.phonemes) token.phonemes = pronouncer(token, context).phonemes;
+      if (!token.phonemes && fallback) token.phonemes = fallback->Pronounce(token.text);
       context = Advance(context, token.phonemes, token);
       return;
     }
     size_t left = 0, right = tokens.size();
+    bool use_fallback = false;
     while (left < right) {
       std::optional<Token> merged;
       Pronunciation pronunciation;
@@ -351,13 +356,22 @@ struct G2PTransformerEnglish::Impl {
         ++left;
       else {
         auto& token = tokens[--right];
-        if (!token.phonemes &&
-            std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); }))
-          token.phonemes = U"";
+        if (!token.phonemes) {
+          if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); })) {
+            token.phonemes = U"";
+          } else if (fallback) {
+            use_fallback = true;
+            break;
+          }
+        }
         left = 0;
       }
     }
-    Resolve(tokens, unicode);
+    if (use_fallback) {
+      tokens[0].phonemes = fallback->Pronounce(Merge(tokens, 0, tokens.size(), unicode).text);
+      for (size_t i = 1; i < tokens.size(); ++i) tokens[i].phonemes = U"";
+    } else
+      Resolve(tokens, unicode);
   }
 
   std::unique_ptr<Input> PreparePOSFeatures(std::string_view input) const {
@@ -406,12 +420,14 @@ struct G2PTransformerEnglish::Impl {
   Unicode unicode;
   Frontend frontend;
   Pronouncer pronouncer;
+  std::optional<EspeakFallback> fallback;
   Regex links{R"(\[([^\]]+)\]\(([^\)]*)\))"};
   Regex subtokens;
 };
 
-G2PTransformerEnglish::G2PTransformerEnglish(const std::filesystem::path& resources, bool british)
-    : impl_(std::make_unique<Impl>(resources, british)) {}
+G2PTransformerEnglish::G2PTransformerEnglish(const std::filesystem::path& resources, bool british,
+                                             const std::filesystem::path& espeak_library)
+    : impl_(std::make_unique<Impl>(resources, british, espeak_library)) {}
 
 G2PTransformerEnglish::~G2PTransformerEnglish() = default;
 

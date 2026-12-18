@@ -43,9 +43,11 @@ class G2PTokenizer {
   G2PTokenizer& operator=(const G2PTokenizer&) = delete;
 
   // locale is en-US or en-GB (case-insensitive); model_config is the Kokoro checkpoint's config.json.
-  // A failed Init keeps the previous initialization.
+  // espeak_library is an optional trusted absolute path to the eSpeak NG library for words the
+  // dictionaries cannot resolve; it is never read from model resources. A failed Init keeps the
+  // previous initialization.
   OrtxStatus Init(std::string_view locale, const std::filesystem::path& g2p_resources,
-                  const std::filesystem::path& model_config);
+                  const std::filesystem::path& model_config, const std::filesystem::path& espeak_library = {});
 
   // Outputs must be unallocated CPU tensors with live allocators.
   // pos_features receives int64[N, 6, 4] for the POS model.
@@ -60,5 +62,8 @@ class G2PTokenizer {
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };
+
+// Unloads eSpeak during runtime shutdown, after tokenizers are destroyed. Do not call from DLL detach.
+void ShutdownG2P();
 
 }  // namespace ort_extensions

@@ -3,14 +3,17 @@
 
 #include "g2p_tokenizer.h"
 #include "g2p_transformer_english.h"
+#include "espeak_fallback.h"
 #include "frontend.h"
 #include "c_api_utils.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <limits>
+#include <gsl/util>
 #include <gtest/gtest.h>
 
 namespace {
@@ -21,10 +24,26 @@ using Json = detail::Json;
 // Linguistic resources ship with the model and are deployed here; they are not checked in.
 std::filesystem::path Resources() { return std::filesystem::path("data") / "g2p_english"; }
 
+Json Cases(const char* name) {
+  return detail::G2PUtils::LoadJson(std::filesystem::path("data") / "g2p_english_cases" / name);
+}
+
+// The application supplies the trusted eSpeak NG library; eSpeak tests skip without it.
+std::filesystem::path EspeakLibrary() {
+#ifdef _WIN32
+  wchar_t* path = nullptr;
+  _wdupenv_s(&path, nullptr, L"ORTX_TEST_ESPEAK_LIBRARY_PATH");
+  const std::unique_ptr<wchar_t, decltype(&std::free)> owned(path, &std::free);
+  return path ? std::filesystem::path(path) : std::filesystem::path{};
+#else
+  const auto* path = std::getenv("ORTX_TEST_ESPEAK_LIBRARY_PATH");
+  return path ? std::filesystem::u8path(path) : std::filesystem::path{};
+#endif
+}
+
 // Kokoro phoneme strings recorded from Misaki e820629 with Kokoro's settings and no eSpeak fallback.
 const Json& Sentences() {
-  static const auto cases =
-      detail::G2PUtils::LoadJson(std::filesystem::path("data") / "g2p_english_cases" / "sentences.json");
+  static const auto cases = Cases("sentences.json");
   return cases;
 }
 
@@ -334,6 +353,55 @@ TEST(G2PTokenizer, RejectsInvalidTextScoresAndOutputs) {
   ortc::Tensor<int64_t> long_ids(&CppAllocator::Instance());
   EXPECT_EQ(tokenizer.Compute(too_long, long_scores, long_ids).Code(), kOrtxErrorOutOfRange);
   EXPECT_FALSE(long_ids);
+}
+
+TEST(EnglishG2P, EspeakFallbackMatchesReferenceAndIsolatesAccents) {
+  const auto library = EspeakLibrary();
+  if (library.empty()) GTEST_SKIP() << "Set ORTX_TEST_ESPEAK_LIBRARY_PATH to the trusted eSpeak NG library.";
+  auto shutdown = gsl::finally([] { ShutdownG2P(); });
+  const detail::Unicode unicode(detail::G2PUtils::LoadJson(Resources() / "unicode.json"));
+  const detail::EspeakFallback american(Resources(), library, false, unicode);
+  const detail::EspeakFallback british(Resources(), library, true, unicode);
+  for (const auto& word : Cases("espeak_words.json")) {
+    SCOPED_TRACE(word.dump());
+    const auto& fallback = word.at("british").get<bool>() ? british : american;
+    EXPECT_EQ(
+        detail::G2PUtils::ToUtf8(fallback.Pronounce(detail::G2PUtils::FromUtf8(word.at("word").get<std::string>()))),
+        word.at("phonemes").get<std::string>());
+  }
+  // eSpeak's voice is process-global, so interleaved accents must not leak into each other.
+  const auto us = american.Pronounce(U"quuxify");
+  const auto gb = british.Pronounce(U"quuxify");
+  ASSERT_NE(us, gb);
+  auto a = std::async(std::launch::async, [&] {
+    for (int i = 0; i < 20; ++i) EXPECT_EQ(american.Pronounce(U"quuxify"), us);
+  });
+  auto b = std::async(std::launch::async, [&] {
+    for (int i = 0; i < 20; ++i) EXPECT_EQ(british.Pronounce(U"quuxify"), gb);
+  });
+  a.get();
+  b.get();
+}
+
+TEST(EnglishG2P, EspeakFallbackSentencesMatchKokoro) {
+  const Config config;
+  G2PTokenizer tokenizer;
+  EXPECT_EQ(tokenizer.Init("en-US", Resources(), config.Path(), "espeak-ng").Code(), kOrtxErrorInvalidArgument);
+  const auto library = EspeakLibrary();
+  if (library.empty()) GTEST_SKIP() << "Set ORTX_TEST_ESPEAK_LIBRARY_PATH to the trusted eSpeak NG library.";
+  auto shutdown = gsl::finally([] { ShutdownG2P(); });
+  for (const bool british : {false, true}) {
+    const G2PTransformerEnglish g2p(Resources(), british, library);
+    for (const auto& expected : Cases("espeak_sentences.json")) {
+      const auto text = expected.at("text").get<std::string>();
+      SCOPED_TRACE(std::string(british ? "GB: " : "US: ") + text);
+      ortc::Tensor<int64_t> features(&CppAllocator::Instance());
+      const auto prepared = g2p.PreparePOSFeatures(text, features);
+      auto predictions = ScoresForTags(Sentence(text).at("tags"));
+      ortc::Tensor<float> scores({features.Shape()[0], 50}, predictions.data());
+      EXPECT_EQ(g2p.Compute(*prepared, scores), expected.at(british ? "gb" : "us").get<std::string>());
+    }
+  }
 }
 
 }  // namespace

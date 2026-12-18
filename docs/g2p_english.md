@@ -56,10 +56,6 @@ The phonemes match Kokoro's `KPipeline` with Misaki's default version,
 lookup maps each code point, skips symbols missing from the vocabulary, and adds
 ID `0` at both ends.
 
-There is no eSpeak fallback: words that neither the dictionaries nor the rules
-resolve produce no phonemes. Kokoro behaves the same way when eSpeak is not
-installed.
-
 ### Differences from Misaki
 
 These Misaki bugs are fixed rather than reproduced:
@@ -79,6 +75,24 @@ These Misaki bugs are fixed rather than reproduced:
 Tokenization matches spaCy, but a run of punctuation is linear rather than
 quadratic: spaCy rescans the whole span for every suffix it strips.
 
+## eSpeak fallback
+
+Words that neither the dictionaries nor the rules resolve use eSpeak NG when
+`Init` receives `espeak_library`, an absolute path to the native library that
+the application trusts. Model resources never select the library: the bundle's
+`espeak.json` supplies only the expected engine version and a data directory
+inside the resource directory. Without `espeak_library`, those words produce no
+phonemes, as in Kokoro without eSpeak.
+
+eSpeak keeps process-global voice state, so voice selection and phonemization
+are serialized and one library/data location is active at a time. Destroy the
+tokenizers, then call `ort_extensions::ShutdownG2P()` during normal runtime
+teardown to unload it. Do not call it from DLL detach.
+
+eSpeak NG is GPL-3.0-or-later. Redistributing it carries that license's
+obligations, including corresponding source; dynamic loading does not remove
+them.
+
 ## Resources
 
 The linguistic resources ship with the model, not with Extensions:
@@ -94,7 +108,8 @@ matching `tagger.onnx` is loaded only by the host.
 - `shared/api/g2p_vocab_lookup.*`: Kokoro vocabulary lookup.
 - `operators/tokenizer/g2p_transformer/`: `G2PTransformer` interface and the
   English implementation (`frontend` for spaCy tokenization and POS features,
-  `pronunciation` for dictionaries, numbers, and stress).
+  `pronunciation` for dictionaries, numbers, and stress, `espeak_fallback` for
+  unresolved words).
 
 ## Tests
 
@@ -109,6 +124,9 @@ is configured only when they exist. It checks:
   Kokoro phonemes. These were recorded from Misaki without eSpeak. The tags are
   passed as one-hot scores, so no model runs.
 - The fixed Misaki bugs above, and long affix runs against spaCy's tokens.
+- With `ORTX_TEST_ESPEAK_LIBRARY_PATH` set to the eSpeak NG library:
+  `espeak_words.json` and `espeak_sentences.json`, recorded from Misaki's
+  `EspeakFallback`, plus accent isolation under concurrent calls.
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test
