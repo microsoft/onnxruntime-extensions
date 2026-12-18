@@ -60,6 +60,22 @@ There is no eSpeak fallback: words that neither the dictionaries nor the rules
 resolve produce no phonemes. Kokoro behaves the same way when eSpeak is not
 installed.
 
+### Differences from Misaki
+
+These Misaki bugs are fixed rather than reproduced:
+
+- An annotation applies to its own word. Misaki shifts it one token left for
+  each preceding whitespace token, so in `Say  hello [world](/…/)` it replaces
+  "hello".
+- A stress annotation must be exactly an integer or `±0.5`. Misaki also accepts
+  a trailing newline. Integers beyond ±10 behave like ±10.
+- Integers past num2words' range (about 306 digits) are read digit by digit
+  instead of failing.
+- Decimals are read from their written digits. Misaki converts them to `float`
+  and drops digits beyond double precision.
+- All-zero cents (`$5.000`) are read as currency. Misaki compares the characters
+  with the integer `0`, so it never matches.
+
 ## Resources
 
 The linguistic resources ship with the model, not with Extensions:
@@ -89,6 +105,7 @@ is configured only when they exist. It checks:
   its POS tags, the 24 feature hashes per token, and the expected US and UK
   Kokoro phonemes. These were recorded from Misaki without eSpeak. The tags are
   passed as one-hot scores, so no model runs.
+- The fixed Misaki bugs above.
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test

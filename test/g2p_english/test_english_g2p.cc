@@ -148,6 +148,32 @@ TEST(EnglishG2P, ReferenceSentencesMatchFeaturesAndKokoroPhonemes) {
   }
 }
 
+TEST(EnglishG2P, CorrectsMisakiBugs) {
+  // Expected strings come from Misaki e820629 with these fixes applied; unmodified Misaki differs on each.
+  const G2PTransformerEnglish g2p(Resources(), false);
+  auto phonemes = [&](const std::string& text, const std::vector<std::string>& tags) {
+    ortc::Tensor<int64_t> features(&CppAllocator::Instance());
+    const auto prepared = g2p.PreparePOSFeatures(text, features);
+    auto predictions = ScoresForTags(Json(tags));
+    ortc::Tensor<float> scores({static_cast<int64_t>(tags.size()), 50}, predictions.data());
+    return g2p.Compute(*prepared, scores);
+  };
+  // Misaki shifts annotations one token left per preceding whitespace token.
+  EXPECT_EQ(phonemes("Say  hello [world](/wˈɜɹlt/).", {"VB", "_SP", "UH", "NN", "."}), "sˈA həlˈO wˈɜɹlt.");
+  // Stress must be an integer or ±0.5 without a trailing newline; huge integers saturate instead of failing.
+  EXPECT_EQ(phonemes("[the](2\n) cat", {"DT", "NN"}), "ðə kˈæt");
+  EXPECT_EQ(phonemes("[the](" + std::string(400, '9') + ") cat", {"DT", "NN"}), "ðˈə kˈæt");
+  // Integers past num2words' range are read digit by digit, and decimals keep every written digit.
+  std::string ones = "wˈʌn";
+  for (int i = 1; i < 400; ++i) ones += " wˈʌn";
+  EXPECT_EQ(phonemes(std::string(400, '1'), {"CD"}), ones);
+  EXPECT_EQ(phonemes("3.14159265358979323846", {"CD"}),
+            "θɹˈi pYnt wˈʌn fˈɔɹ wˈʌn fˈIv nˈIn tˈu sˈɪks fˈIv θɹˈi fˈIv ˈAt nˈIn sˈɛvən nˈIn θɹˈi tˈu θɹˈi ˈAt "
+            "fˈɔɹ sˈɪks");
+  // All-zero cents are still currency.
+  EXPECT_EQ(phonemes("$5.000", {"$", "CD"}), "fˈIv dˈɑləɹz");
+}
+
 TEST(G2PTokenizer, MapsReferencePhonemesThroughTheVocabulary) {
   const Config config;
   G2PTokenizer tokenizer;
