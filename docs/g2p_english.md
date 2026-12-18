@@ -48,6 +48,8 @@ status = tokenizer.Compute(prepared, scores, input_ids);  // int64[1, M + 2]
 - Prepared input is immutable during `Compute`, so requests can run concurrently.
   Do not call `Init` concurrently with the other methods.
 - More than 510 mapped IDs is an error; there is no chunking or truncation.
+  `PreparePOSFeatures` already rejects text with more than 510 non-whitespace
+  tokens, so the host does not tag text that `Compute` would reject.
 
 ## Kokoro behavior
 
