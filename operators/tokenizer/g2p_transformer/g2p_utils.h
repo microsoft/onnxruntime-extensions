@@ -40,7 +40,6 @@ class G2PUtils {
   static bool AsciiDigits(View value);
   static Text Replace(Text value, View before, View after);
   static std::vector<Text> Split(View value, char32_t separator);
-  static double ParseNumber(View value);
 
   template <typename Function>
   static OrtxStatus WithStatus(Function&& function) {
@@ -114,7 +113,9 @@ class Regex {
   ~Regex();
   Regex(Regex&&) noexcept;
   Regex& operator=(Regex&&) noexcept;
-  std::optional<RegexMatch> Find(std::string_view value, size_t offset = 0) const;
+  // PCRE2 validates UTF-8 from the offset to the end of the subject on every call. Pass checked_utf8 only when
+  // value lies at character boundaries within a subject that an earlier call already validated.
+  std::optional<RegexMatch> Find(std::string_view value, size_t offset = 0, bool checked_utf8 = false) const;
   std::vector<RegexMatch> All(std::string_view value) const;
 
  private:

@@ -4,11 +4,8 @@
 #include "g2p_utils.h"
 
 #include <array>
-#include <cmath>
 #include <cstdlib>
 #include <fstream>
-#include <locale>
-#include <sstream>
 #include <stdexcept>
 #include <utf8proc.h>
 
@@ -74,18 +71,6 @@ std::vector<Text> G2PUtils::Split(View value, char32_t separator) {
       result.emplace_back(value.substr(start, i - start));
       start = i + 1;
     }
-  }
-  return result;
-}
-double G2PUtils::ParseNumber(View value) {
-  // Floating-point std::from_chars is missing from Apple and Android libc++; use the classic locale instead.
-  const auto bytes = ToUtf8(value);
-  std::istringstream input(bytes);
-  input.imbue(std::locale::classic());
-  double result = 0;
-  input >> result;
-  if (input.fail() || input.peek() != std::char_traits<char>::eof() || !std::isfinite(result)) {
-    throw std::invalid_argument("English G2P: invalid number " + bytes);
   }
   return result;
 }
@@ -200,9 +185,10 @@ auto AllocateMatchData(pcre2_code* code) {
   return data;
 }
 
-std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, std::string_view value, size_t offset) {
-  const auto count =
-      pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0, data, nullptr);
+std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, std::string_view value, size_t offset,
+                                bool checked_utf8) {
+  const auto count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset,
+                                 checked_utf8 ? PCRE2_NO_UTF_CHECK : 0, data, nullptr);
   if (count == PCRE2_ERROR_NOMATCH) return {};
   if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
   const auto* positions = pcre2_get_ovector_pointer(data);
@@ -244,9 +230,9 @@ Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
   }
 }
 
-std::optional<RegexMatch> Regex::Find(std::string_view value, size_t offset) const {
+std::optional<RegexMatch> Regex::Find(std::string_view value, size_t offset, bool checked_utf8) const {
   auto data = AllocateMatchData(impl_->code.get());
-  return Match(impl_->code.get(), data.get(), value, offset);
+  return Match(impl_->code.get(), data.get(), value, offset, checked_utf8);
 }
 
 std::vector<RegexMatch> Regex::All(std::string_view value) const {
@@ -254,7 +240,8 @@ std::vector<RegexMatch> Regex::All(std::string_view value) const {
   auto data = AllocateMatchData(impl_->code.get());
   size_t offset = 0;
   while (offset <= value.size()) {
-    auto match = Match(impl_->code.get(), data.get(), value, offset);
+    // The first call validates the whole subject; later offsets are character boundaries within it.
+    auto match = Match(impl_->code.get(), data.get(), value, offset, !result.empty());
     if (!match) break;
     offset = match->end;
     const bool empty = match->begin == match->end;

@@ -4,6 +4,7 @@
 
 #include "frontend.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -122,6 +123,7 @@ Frontend::Frontend(const Unicode& unicode, const Json& config)
     if (!entry.value().is_array() || entry.value().empty())
       throw std::invalid_argument("English G2P: empty or invalid tokenizer rule");
     auto& parts = rules_[entry.key()];
+    longest_rule_ = std::max(longest_rule_, entry.key().size());
     for (const auto& token : entry.value()) {
       auto text = G2PUtils::FromUtf8(token.at("text").get<std::string>());
       if (text.empty()) throw std::invalid_argument("English G2P: empty tokenizer rule token");
@@ -151,24 +153,28 @@ void Frontend::EmitRule(std::vector<LexicalToken>& tokens, const RuleToken& rule
   Emit(tokens, rule.text, rule.norm ? &*rule.norm : nullptr);
 }
 
-void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string span, bool special_cases) const {
-  const auto has_rule = [&](const std::string& value) {
-    return special_cases && rules_.find(value) != rules_.end();
+void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string_view span, bool special_cases) const {
+  // Rule keys are short, so skipping longer spans keeps each affix step independent of the span length.
+  const auto has_rule = [&](std::string_view value) {
+    return special_cases && value.size() <= longest_rule_ && rules_.find(std::string(value)) != rules_.end();
   };
-  std::vector<std::string> prefixes, suffixes;
+  std::vector<std::string_view> prefixes, suffixes;
+  // The first search validates the span's UTF-8; later spans are sub-views cut at match boundaries.
+  bool checked = false;
   while (!span.empty() && !has_rule(span)) {
-    const auto prefix = prefix_.Find(span);
+    const auto prefix = prefix_.Find(span, 0, checked);
+    checked = true;
     const size_t left = prefix && prefix->begin == 0 ? prefix->end : 0;
-    if (left && left < span.size() && special_cases && has_rule(span.substr(left))) {
+    if (left && left < span.size() && has_rule(span.substr(left))) {
       prefixes.push_back(span.substr(0, left));
-      span.erase(0, left);
+      span.remove_prefix(left);
       break;
     }
-    const auto suffix = suffix_.Find(std::string_view(span).substr(left));
+    const auto suffix = FindSuffix(span.substr(left));
     const size_t right = suffix && suffix->end == span.size() - left ? suffix->end - suffix->begin : 0;
-    if (right && right < span.size() && special_cases && has_rule(span.substr(0, span.size() - right))) {
+    if (right && right < span.size() && has_rule(span.substr(0, span.size() - right))) {
       suffixes.push_back(span.substr(span.size() - right));
-      span.resize(span.size() - right);
+      span.remove_suffix(right);
       break;
     }
     if (!left && !right) break;
@@ -178,8 +184,8 @@ void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string span, bool
   }
   for (const auto& prefix : prefixes) Emit(tokens, G2PUtils::FromUtf8(prefix));
   if (!span.empty()) {
-    const auto url = url_.Find(span);
-    const auto rule = special_cases ? rules_.find(span) : rules_.end();
+    const auto url = url_.Find(span, 0, checked);
+    const auto rule = special_cases ? rules_.find(std::string(span)) : rules_.end();
     if (rule != rules_.end()) {
       for (const auto& token : rule->second) EmitRule(tokens, token);
     } else if (url && url->begin == 0) {
@@ -188,16 +194,31 @@ void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string span, bool
       size_t start = 0;
       for (const auto& match : infix_.All(span)) {
         if (match.begin == 0) continue;
-        if (match.begin > start)
-          Emit(tokens, G2PUtils::FromUtf8(std::string_view(span).substr(start, match.begin - start)));
+        if (match.begin > start) Emit(tokens, G2PUtils::FromUtf8(span.substr(start, match.begin - start)));
         if (match.end > match.begin)
-          Emit(tokens, G2PUtils::FromUtf8(std::string_view(span).substr(match.begin, match.end - match.begin)));
+          Emit(tokens, G2PUtils::FromUtf8(span.substr(match.begin, match.end - match.begin)));
         start = match.end;
       }
-      if (start < span.size()) Emit(tokens, G2PUtils::FromUtf8(std::string_view(span).substr(start)));
+      if (start < span.size()) Emit(tokens, G2PUtils::FromUtf8(span.substr(start)));
     }
   }
   for (auto i = suffixes.rbegin(); i != suffixes.rend(); ++i) Emit(tokens, G2PUtils::FromUtf8(*i));
+}
+
+// Equivalent to suffix_.Find(value) for spaCy's suffix patterns: every alternative matches at most a few code points
+// except `\.\.+$`, which also matches the tail of any longer match. Searching only the tail, and widening the window
+// only while the match reaches its start, keeps runs of punctuation linear instead of rescanning the span per suffix.
+// value must already be UTF-8 checked.
+std::optional<g2p::RegexMatch> Frontend::FindSuffix(std::string_view value) const {
+  size_t start = value.size(), stepped = 0;
+  for (size_t window = 16;; window *= 2) {
+    for (; start && stepped < window; ++stepped) {
+      do --start;
+      while (start && (static_cast<uint8_t>(value[start]) & 0xc0) == 0x80);
+    }
+    auto match = suffix_.Find(value, start, true);
+    if (!match || match->begin != start || !start) return match;
+  }
 }
 
 std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) const {

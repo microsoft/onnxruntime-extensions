@@ -56,6 +56,25 @@ The phonemes match Kokoro's `KPipeline` with Misaki's default version,
 lookup maps each code point, skips symbols missing from the vocabulary, and adds
 ID `0` at both ends.
 
+### Differences from Misaki
+
+These Misaki bugs are fixed rather than reproduced:
+
+- An annotation applies to its own word. Misaki shifts it one token left for
+  each preceding whitespace token, so in `Say  hello [world](/…/)` it replaces
+  "hello".
+- A stress annotation must be exactly an integer or `±0.5`. Misaki also accepts
+  a trailing newline. Integers beyond ±10 behave like ±10.
+- Integers past num2words' range (about 306 digits) are read digit by digit
+  instead of failing.
+- Decimals are read from their written digits. Misaki converts them to `float`
+  and drops digits beyond double precision.
+- All-zero cents (`$5.000`) are read as currency. Misaki compares the characters
+  with the integer `0`, so it never matches.
+
+Tokenization matches spaCy, but a run of punctuation is linear rather than
+quadratic: spaCy rescans the whole span for every suffix it strips.
+
 ## eSpeak fallback
 
 Words that neither the dictionaries nor the rules resolve use eSpeak NG when
@@ -104,6 +123,7 @@ is configured only when they exist. It checks:
   its POS tags, the 24 feature hashes per token, and the expected US and UK
   Kokoro phonemes. These were recorded from Misaki without eSpeak. The tags are
   passed as one-hot scores, so no model runs.
+- The fixed Misaki bugs above, and long affix runs against spaCy's tokens.
 - With `ORTX_TEST_ESPEAK_LIBRARY_PATH` set to the eSpeak NG library:
   `espeak_words.json` and `espeak_sentences.json`, recorded from Misaki's
   `EspeakFallback`, plus accent isolation under concurrent calls.

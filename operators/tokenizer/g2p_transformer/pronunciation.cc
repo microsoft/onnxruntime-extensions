@@ -5,44 +5,13 @@
 #include "pronunciation.h"
 
 #include <array>
-#include <iomanip>
 #include <limits>
-#include <locale>
-#include <sstream>
 
 namespace ort_extensions::english_g2p {
 namespace {
 
 constexpr char32_t Primary = U'\u02c8', Secondary = U'\u02cc';
 constexpr View UsTaus = U"AIOWYiu\u00e6\u0251\u0259\u025b\u026a\u0279\u028a\u028c";
-
-// Python's repr() digits for a non-negative value, written without an exponent. Floating-point
-// std::to_chars is unavailable before macOS 13.3/iOS 16.3, so find the shortest round-trip precision.
-Text ShortestDecimal(double value) {
-  std::string scientific;
-  for (int precision = 0; precision <= std::numeric_limits<double>::max_digits10 - 1; ++precision) {
-    std::ostringstream output;
-    output.imbue(std::locale::classic());
-    output << std::scientific << std::setprecision(precision) << value;
-    scientific = output.str();
-    std::istringstream input(scientific);
-    input.imbue(std::locale::classic());
-    double parsed = 0;
-    if (input >> parsed && parsed == value) break;
-  }
-  const auto exponent_at = scientific.find('e');
-  std::string digits = scientific.substr(0, exponent_at);
-  digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
-  const auto point = std::stoi(scientific.substr(exponent_at + 1)) + 1;
-  std::string fixed;
-  if (point <= 0)
-    fixed = "0." + std::string(static_cast<size_t>(-point), '0') + digits;
-  else if (static_cast<size_t>(point) >= digits.size())
-    fixed = digits + std::string(static_cast<size_t>(point) - digits.size(), '0');
-  else
-    fixed = digits.substr(0, static_cast<size_t>(point)) + "." + digits.substr(static_cast<size_t>(point));
-  return G2PUtils::FromUtf8(fixed);
-}
 
 bool IsOrdinal(View suffix) { return suffix == U"st" || suffix == U"nd" || suffix == U"rd" || suffix == U"th"; }
 Text Parent(View tag) {
@@ -62,6 +31,13 @@ Text Integer(View digits) {
   if (!G2PUtils::AsciiDigits(digits)) throw std::invalid_argument("English G2P: invalid integer");
   const auto nonzero = digits.find_first_not_of(U'0');
   return nonzero == View::npos ? U"0" : Text(digits.substr(nonzero));
+}
+// Misaki intends to accept all-zero cents too, but compares the characters with the integer 0.
+bool CurrencyAmount(View word) {
+  const auto point = word.find(U'.');
+  if (point == View::npos) return true;
+  const auto cents = word.substr(point + 1);
+  return cents.size() < 3 || cents.find_first_not_of(U'0') == View::npos;
 }
 int Small(View digits) {
   if (digits.size() > 4 || !G2PUtils::AsciiDigits(digits))
@@ -399,7 +375,12 @@ Text Pronouncer::Cardinal(View digits) const {
   const auto number = Integer(digits);
   if (number == U"0") return small_[0];
   const size_t groups = (number.size() + 2) / 3;
-  if (groups > scales_.size()) throw std::out_of_range("English G2P: number exceeds num2words' supported range");
+  if (groups > scales_.size()) {
+    // Beyond num2words' scale names; read digit by digit instead of failing the request.
+    Text result;
+    for (auto c : number) result += (result.empty() ? U"" : U" ") + small_.at(static_cast<size_t>(c - U'0'));
+    return result;
+  }
   Text result;
   for (size_t group = groups; group > 0; --group) {
     const auto end = number.size() - 3 * (group - 1);
@@ -488,7 +469,7 @@ Pronunciation Pronouncer::Number(Text word, const Token& token) const {
       }
       first = false;
     }
-  } else if (!units.first.empty() && (!G2PUtils::Has(word, U'.') || G2PUtils::Split(word, U'.')[1].size() < 3)) {
+  } else if (!units.first.empty() && CurrencyAmount(word)) {
     std::vector<std::pair<Text, Text>> quantities;
     const auto parts = G2PUtils::Split(G2PUtils::Replace(word, U",", U""), U'.');
     for (size_t i = 0; i < parts.size() && i < 2; ++i) {
@@ -521,11 +502,14 @@ Pronunciation Pronouncer::Number(Text word, const Token& token) const {
       }
       extend(phrase, true, true);
     } else {
-      const auto parts = G2PUtils::Split(ShortestDecimal(G2PUtils::ParseNumber(word)), U'.');
-      Text phrase = Cardinal(parts[0]);
-      if (parts.size() > 1 && parts[1].find_first_not_of(U'0') != Text::npos) {
+      // Read the written digits exactly. Misaki converts to float, which drops digits past double precision.
+      const auto point = word.find(U'.');
+      auto fraction = word.substr(point + 1);
+      while (!fraction.empty() && fraction.back() == U'0') fraction.pop_back();
+      Text phrase = Cardinal(View(word).substr(0, point));
+      if (!fraction.empty()) {
         phrase += U" point";
-        for (auto c : parts[1]) phrase += U" " + Cardinal(Text(1, c));
+        for (auto c : fraction) phrase += U" " + Cardinal(Text(1, c));
       }
       extend(phrase, true, true);
     }
