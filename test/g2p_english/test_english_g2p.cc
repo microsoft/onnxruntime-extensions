@@ -7,6 +7,7 @@
 #include "c_api_utils.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <future>
@@ -228,6 +229,44 @@ TEST(G2PTokenizer, InitValidatesInputsAndKeepsThePreviousInitialization) {
   EXPECT_EQ(tokenizer.Init("en-US", Resources(), config.Path().string() + ".missing").Code(), kOrtxErrorInvalidFile);
   EXPECT_EQ(tokenizer.Init("en-US", Resources() / "missing", config.Path()).Code(), kOrtxErrorInvalidFile);
   EXPECT_EQ(TokenIds(tokenizer, apple.at("text").get<std::string>(), apple.at("tags")), british);
+}
+
+TEST(G2PTokenizer, InitCanReplaceTheInitializationWhileRequestsRun) {
+  const Config config;
+  const auto& apple = Sentence("The apple and the banana.");
+  const auto text = apple.at("text").get<std::string>();
+  const auto us = config.Ids(apple.at("us").get<std::string>()), gb = config.Ids(apple.at("gb").get<std::string>());
+  ASSERT_NE(us, gb);
+  G2PTokenizer tokenizer;
+  ASSERT_TRUE(tokenizer.Init("en-US", Resources(), config.Path()).IsOk());
+  std::atomic<bool> done{false};
+  auto request = [&] {
+    size_t completed = 0;
+    while (!done) {
+      G2PPreparedInput prepared;
+      ortc::Tensor<int64_t> features(&CppAllocator::Instance());
+      EXPECT_TRUE(tokenizer.PreparePOSFeatures(text, prepared, features).IsOk());
+      auto predictions = ScoresForTags(apple.at("tags"));
+      ortc::Tensor<float> scores({features.Shape()[0], 50}, predictions.data());
+      ortc::Tensor<int64_t> ids(&CppAllocator::Instance());
+      const auto status = tokenizer.Compute(prepared, scores, ids);
+      // A reinitialization between the two calls rejects the prepared input; otherwise the IDs match one accent.
+      if (status.Code() == kOrtxErrorInvalidArgument) continue;
+      EXPECT_TRUE(status.IsOk()) << status.ToString();
+      const std::vector<int64_t> result(ids.Data(), ids.Data() + ids.NumberOfElement());
+      EXPECT_TRUE(result == us || result == gb);
+      ++completed;
+    }
+    return completed;
+  };
+  auto first = std::async(std::launch::async, request);
+  auto second = std::async(std::launch::async, request);
+  for (const auto* locale : {"en-GB", "en-US", "en-GB", "en-US"}) {
+    EXPECT_TRUE(tokenizer.Init(locale, Resources(), config.Path()).IsOk());
+  }
+  done = true;
+  EXPECT_GT(first.get() + second.get(), 0u);
+  EXPECT_EQ(TokenIds(tokenizer, text, apple.at("tags")), us);
 }
 
 TEST(G2PTokenizer, PreparedInputsAreIndependentAndBoundToTheirInitialization) {

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 #include "ext_status.h"
@@ -43,7 +44,8 @@ class G2PTokenizer {
   G2PTokenizer& operator=(const G2PTokenizer&) = delete;
 
   // locale is en-US or en-GB (case-insensitive); model_config is the Kokoro checkpoint's config.json.
-  // A failed Init keeps the previous initialization.
+  // A failed Init keeps the previous initialization. Init may run concurrently with the other methods: calls already
+  // running finish with the initialization they started with.
   OrtxStatus Init(std::string_view locale, const std::filesystem::path& g2p_resources,
                   const std::filesystem::path& model_config);
 
@@ -58,6 +60,9 @@ class G2PTokenizer {
  private:
   friend class G2PPreparedInput;
   struct Impl;
+  std::shared_ptr<const Impl> Current() const;
+  // Guards only the impl_ pointer. Calls work on a snapshot, so Init can replace it while requests run.
+  mutable std::mutex mutex_;
   std::shared_ptr<const Impl> impl_;
 };
 

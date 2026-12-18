@@ -46,7 +46,9 @@ status = tokenizer.Compute(prepared, scores, input_ids);  // int64[1, M + 2]
   tokenizer, and input prepared before a later successful `Init`. A failed `Init`
   keeps the previous initialization.
 - Prepared input is immutable during `Compute`, so requests can run concurrently.
-  Do not call `Init` concurrently with the other methods.
+  `Init` can also run concurrently with them: each call keeps the
+  initialization it started with, and input prepared before a later successful
+  `Init` is rejected as above.
 - More than 510 mapped IDs is an error; there is no chunking or truncation.
 
 ## Kokoro behavior
