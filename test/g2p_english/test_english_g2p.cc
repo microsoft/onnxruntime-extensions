@@ -21,9 +21,6 @@ using Json = detail::Json;
 // Linguistic resources ship with the model and are deployed here; they are not checked in.
 std::filesystem::path Resources() { return std::filesystem::path("data") / "g2p_english"; }
 
-// Kokoro's 512-position context minus the two boundary IDs.
-constexpr size_t kKokoroPhonemeIds = 510;
-
 // Kokoro phoneme strings recorded from Misaki e820629 with Kokoro's settings and no eSpeak fallback.
 const Json& Sentences() {
   static const auto cases =
@@ -136,7 +133,7 @@ TEST(EnglishG2P, ReferenceSentencesMatchFeaturesAndKokoroPhonemes) {
       const auto text = sentence.at("text").get<std::string>();
       SCOPED_TRACE(std::string(british ? "GB: " : "US: ") + text);
       ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-      const auto prepared = g2p.PreparePOSFeatures(text, kKokoroPhonemeIds, features);
+      const auto prepared = g2p.PreparePOSFeatures(text, features);
       std::vector<int64_t> expected;
       for (const auto& row : sentence.at("features")) {
         for (const auto& value : row) expected.push_back(value.get<int64_t>());
@@ -156,7 +153,7 @@ TEST(EnglishG2P, CorrectsMisakiBugs) {
   const G2PTransformerEnglish g2p(Resources(), false);
   auto phonemes = [&](const std::string& text, const std::vector<std::string>& tags) {
     ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-    const auto prepared = g2p.PreparePOSFeatures(text, kKokoroPhonemeIds, features);
+    const auto prepared = g2p.PreparePOSFeatures(text, features);
     auto predictions = ScoresForTags(Json(tags));
     ortc::Tensor<float> scores({static_cast<int64_t>(tags.size()), 50}, predictions.data());
     return g2p.Compute(*prepared, scores);
@@ -329,28 +326,13 @@ TEST(G2PTokenizer, RejectsInvalidTextScoresAndOutputs) {
   EXPECT_EQ(std::vector<int64_t>(empty_ids.Data(), empty_ids.Data() + empty_ids.NumberOfElement()),
             (std::vector<int64_t>{0, 0}));
 
-  // Text with more tokens than the context holds is rejected before the POS model would run. Whitespace tokens
-  // produce no phonemes, so they do not count.
-  G2PPreparedInput too_long;
   ortc::Tensor<int64_t> unused(&CppAllocator::Instance());
-  EXPECT_EQ(tokenizer.PreparePOSFeatures(std::string(511, '!'), too_long, unused).Code(), kOrtxErrorOutOfRange);
-  EXPECT_FALSE(unused);
-  std::string paragraphs;
-  for (int i = 0; i < 510; ++i) paragraphs += "!\n\n";
-  ortc::Tensor<int64_t> paragraph_features(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures(paragraphs, too_long, paragraph_features).IsOk());
-  EXPECT_GT(paragraph_features.Shape()[0], 510);
-
-  // Tokens that fit can still map to more IDs than the context holds; Compute rejects those.
-  std::string spaced;
-  for (int i = 0; i < 300; ++i) spaced += "! ";
-  G2PPreparedInput many_ids;
-  ortc::Tensor<int64_t> spaced_features(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures(spaced, many_ids, spaced_features).IsOk());
-  auto long_predictions = ScoresForTags(Json(std::vector<std::string>(spaced_features.Shape()[0], ".")));
-  ortc::Tensor<float> long_scores({spaced_features.Shape()[0], 50}, long_predictions.data());
+  G2PPreparedInput too_long;
+  ASSERT_TRUE(tokenizer.PreparePOSFeatures(std::string(511, '!'), too_long, unused).IsOk());
+  auto long_predictions = ScoresForTags(Json(std::vector<std::string>(511, ".")));
+  ortc::Tensor<float> long_scores({unused.Shape()[0], 50}, long_predictions.data());
   ortc::Tensor<int64_t> long_ids(&CppAllocator::Instance());
-  EXPECT_EQ(tokenizer.Compute(many_ids, long_scores, long_ids).Code(), kOrtxErrorOutOfRange);
+  EXPECT_EQ(tokenizer.Compute(too_long, long_scores, long_ids).Code(), kOrtxErrorOutOfRange);
   EXPECT_FALSE(long_ids);
 }
 

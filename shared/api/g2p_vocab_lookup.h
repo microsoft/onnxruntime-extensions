@@ -15,8 +15,6 @@ class G2PVocabLookup {
  public:
   OrtxStatus Init(const std::filesystem::path& model_config);
   OrtxStatus Compute(std::string_view phonemes, Ort::Custom::Tensor<int64_t>& input_ids) const;
-  // The most phoneme IDs that fit between the boundary IDs.
-  size_t MaxPhonemeIds() const { return context_length_ - 2; }
 
  private:
   std::unordered_map<char32_t, int64_t> vocab_;
