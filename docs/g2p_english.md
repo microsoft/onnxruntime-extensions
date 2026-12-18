@@ -76,6 +76,9 @@ These Misaki bugs are fixed rather than reproduced:
 - All-zero cents (`$5.000`) are read as currency. Misaki compares the characters
   with the integer `0`, so it never matches.
 
+Tokenization matches spaCy, but a run of punctuation is linear rather than
+quadratic: spaCy rescans the whole span for every suffix it strips.
+
 ## Resources
 
 The linguistic resources ship with the model, not with Extensions:
@@ -105,7 +108,7 @@ is configured only when they exist. It checks:
   its POS tags, the 24 feature hashes per token, and the expected US and UK
   Kokoro phonemes. These were recorded from Misaki without eSpeak. The tags are
   passed as one-hot scores, so no model runs.
-- The fixed Misaki bugs above.
+- The fixed Misaki bugs above, and long affix runs against spaCy's tokens.
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test

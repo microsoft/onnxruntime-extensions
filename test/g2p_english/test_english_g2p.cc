@@ -174,6 +174,35 @@ TEST(EnglishG2P, CorrectsMisakiBugs) {
   EXPECT_EQ(phonemes("$5.000", {"$", "CD"}), "fˈIv dˈɑləɹz");
 }
 
+TEST(EnglishG2P, SplitsLongAffixRunsLikeSpacy) {
+  // spaCy 3.8.5 tokens for affix runs longer than the suffix search window. The first took minutes when every
+  // stripped suffix rescanned the whole span.
+  detail::Unicode unicode(detail::G2PUtils::LoadJson(Resources() / "unicode.json"));
+  detail::Frontend frontend(Resources(), unicode);
+  auto texts = [&](const std::string& text) {
+    std::vector<std::string> result;
+    for (const auto& token : frontend.PreparePOSFeatures(detail::G2PUtils::FromUtf8(text)))
+      result.push_back(detail::G2PUtils::ToUtf8(token.text));
+    return result;
+  };
+  using Tokens = std::vector<std::string>;
+  auto run = [](Tokens head, const std::string& piece, size_t count) {
+    head.insert(head.end(), count, piece);
+    return head;
+  };
+  EXPECT_EQ(texts(std::string(20000, '!')), run({}, "!", 20000));
+  EXPECT_EQ(texts("Wait" + std::string(100, '.') + "!"), (Tokens{"Wait", std::string(100, '.'), "!"}));
+  EXPECT_EQ(texts(std::string(30, 'x') + "100km" + std::string(20, '!')),
+            run({std::string(30, 'x') + "100", "km"}, "!", 20));
+  EXPECT_EQ(texts("U.S." + std::string(20, '!')), run({"U.S."}, "!", 20));
+  std::string han, ellipses;
+  for (int i = 0; i < 20; ++i) {
+    han += "中";
+    ellipses += "…";
+  }
+  EXPECT_EQ(texts(han + ellipses), run({han}, "……", 10));
+}
+
 TEST(G2PTokenizer, MapsReferencePhonemesThroughTheVocabulary) {
   const Config config;
   G2PTokenizer tokenizer;
