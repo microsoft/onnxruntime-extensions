@@ -42,7 +42,8 @@ class Frontend {
   };
   void Emit(std::vector<LexicalToken>& tokens, View text, const Text* norm = nullptr) const;
   void EmitRule(std::vector<LexicalToken>& tokens, const RuleToken& rule) const;
-  void Segment(std::vector<LexicalToken>& tokens, std::string span, bool special_cases) const;
+  void Segment(std::vector<LexicalToken>& tokens, std::string_view span, bool special_cases) const;
+  std::optional<g2p::RegexMatch> FindSuffix(std::string_view value) const;
   std::vector<LexicalToken> Tokenize(View text, bool special_cases) const;
   void Regroup(std::vector<LexicalToken>& tokens) const;
   uint64_t StringId(View value) const;
@@ -52,6 +53,7 @@ class Frontend {
   std::unordered_map<uint64_t, Text> norms_;
   std::unordered_map<Text, uint64_t> symbols_;
   std::unordered_map<std::string, std::vector<RuleToken>> rules_;
+  size_t longest_rule_ = 0;
   std::unordered_map<Text, std::vector<Exception>> exceptions_;
   std::vector<Text> labels_;
 
