@@ -17,7 +17,7 @@ class G2PTransformerEnglish final : public G2PTransformer {
                         const std::filesystem::path& espeak_library = {});
   ~G2PTransformerEnglish() override;
 
-  std::unique_ptr<PreparedInput> PreparePOSFeatures(std::string_view text, size_t max_tokens,
+  std::unique_ptr<PreparedInput> PreparePOSFeatures(std::string_view text,
                                                     Ort::Custom::Tensor<int64_t>& pos_features) const override;
   std::string Compute(const PreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores) const override;
 
