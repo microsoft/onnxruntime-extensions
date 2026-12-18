@@ -15,6 +15,16 @@
       "component": {
         "type": "git",
         "git": {
+          "commitHash": "4870adfa25b1a32b4361592f1be8a40337c58d6c",
+          "repositoryUrl": "https://github.com/espeak-ng/espeak-ng.git"
+        },
+        "comments": "eSpeak NG 1.52, optional external English pronunciation fallback; GPL-3.0-or-later."
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
           "commitHash": "92bd042502668c305bccd938d6e9c5997dcd463d",
           "repositoryUrl": "https://github.com/explosion/spaCy.git"
         },

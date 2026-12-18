@@ -500,6 +500,7 @@ if(OCOS_ENABLE_G2P)
   include(pcre2)
   include(utf8proc)
   set(g2p_TARGET_SRC
+    operators/tokenizer/g2p_transformer/espeak_fallback.cc
     operators/tokenizer/g2p_transformer/frontend.cc
     operators/tokenizer/g2p_transformer/g2p_transformer_english.cc
     operators/tokenizer/g2p_transformer/g2p_utils.cc
@@ -681,7 +682,7 @@ endif()
 
 if(OCOS_ENABLE_G2P)
   target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
-  list(APPEND ocos_libraries pcre2-8-static utf8proc)
+  list(APPEND ocos_libraries pcre2-8-static utf8proc ${CMAKE_DL_LIBS})
 endif()
 
 if(OCOS_ENABLE_TRIE_TOKENIZER)

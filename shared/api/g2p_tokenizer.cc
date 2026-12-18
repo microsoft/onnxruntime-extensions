@@ -7,10 +7,13 @@
 
 #include "g2p_vocab_lookup.h"
 #include "op_def_struct.h"
+#include "tokenizer/g2p_transformer/espeak_fallback.h"
 #include "tokenizer/g2p_transformer/g2p_utils.h"
 #include "tokenizer/g2p_transformer/g2p_transformer_english.h"
 
 namespace ort_extensions {
+
+void ShutdownG2P() { english_g2p::EspeakFallback::Shutdown(); }
 
 struct G2PTokenizer::Impl {
   std::unique_ptr<G2PTransformer> transformer;
@@ -33,7 +36,7 @@ G2PTokenizer::G2PTokenizer(G2PTokenizer&&) noexcept = default;
 G2PTokenizer& G2PTokenizer::operator=(G2PTokenizer&&) noexcept = default;
 
 OrtxStatus G2PTokenizer::Init(std::string_view locale, const std::filesystem::path& g2p_resources,
-                              const std::filesystem::path& model_config) {
+                              const std::filesystem::path& model_config, const std::filesystem::path& espeak_library) {
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     std::string tag(locale);
     for (auto& c : tag) {
@@ -44,7 +47,8 @@ OrtxStatus G2PTokenizer::Init(std::string_view locale, const std::filesystem::pa
     auto implementation = std::make_shared<Impl>();
     auto status = implementation->vocab_lookup.Init(model_config);
     if (!status.IsOk()) return status;
-    implementation->transformer = std::make_unique<G2PTransformerEnglish>(g2p_resources, tag == "en-gb");
+    implementation->transformer =
+        std::make_unique<G2PTransformerEnglish>(g2p_resources, tag == "en-gb", espeak_library);
     impl_ = std::move(implementation);
     return {};
   });

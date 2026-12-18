@@ -1,0 +1,18 @@
+[
+{"word":"quuxify","british":false,"phonemes":"kwˈʌksᵻfˌI"},
+{"word":"zzyzx","british":false,"phonemes":"zˈizˈɪzks"},
+{"word":"blorptastic","british":false,"phonemes":"blɔɹptˈAstɪk"},
+{"word":"foo/bar","british":false,"phonemes":"fˈu slˈæʃ bˈɑɹ"},
+{"word":"foo-bar","british":false,"phonemes":"fˈubˈɑɹ"},
+{"word":"foo.bar","british":false,"phonemes":"fˈu.bˈɑɹ"},
+{"word":"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq","british":false,"phonemes":"kjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈukjˌukjˌukjˈu"},
+{"word":"...","british":false,"phonemes":"..."},
+{"word":"quuxify","british":true,"phonemes":"kwˈʌksɪfˌI"},
+{"word":"zzyzx","british":true,"phonemes":"zˈɛdzˈɪzks"},
+{"word":"blorptastic","british":true,"phonemes":"blɔːptˈAstɪk"},
+{"word":"foo/bar","british":true,"phonemes":"fˈuː slˈaʃ bˈɑː"},
+{"word":"foo-bar","british":true,"phonemes":"fˈuːbˈɑː"},
+{"word":"foo.bar","british":true,"phonemes":"fˈuː.bˈɑː"},
+{"word":"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq","british":true,"phonemes":"kjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuːkjˌuːkjˌuːkjˈuː"},
+{"word":"...","british":true,"phonemes":"..."}
+]
