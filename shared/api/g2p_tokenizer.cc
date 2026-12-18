@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "g2p_tokenizer.h"
+#include "tokenizer/g2p_transformer/espeak_fallback.h"
 
 #include "g2p_vocab_lookup.h"
 #include "op_def_struct.h"
@@ -9,6 +10,10 @@
 #include "tokenizer/g2p_transformer/g2p_transformer_english.h"
 
 namespace ort_extensions {
+
+void ShutdownG2P() {
+  english_g2p::EspeakFallback::Shutdown();
+}
 
 struct G2PTokenizer::Impl {
   std::unique_ptr<G2PTransformer> transformer;

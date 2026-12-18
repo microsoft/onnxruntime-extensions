@@ -13,19 +13,21 @@ own an ORT session, or execute model inference.
 The helper is always included in the normal Extensions build. Transformer
 sources in `operators/tokenizer/g2p_transformer` are part of `ocos_operators`.
 The wrapper and vocabulary lookup in `shared/api` are part of `ortcustomops` /
-`onnxruntime_extensions`, independently of the C-API build option. There is no
-separate G2P library or G2P-specific build selector. Operator presets do not
-remove this helper.
+`onnxruntime_extensions`, independently of the C-API build option.
+`OCOS_ENABLE_G2P` defaults to `ON` in standard builds. Turn it off to omit
+the helper and its PCRE2/utf8proc dependencies. Minimal presets and selected-op
+builds leave it off; the `ort_genai` preset enables it.
 
 An application initializes the helper only when it needs English G2P.
 Linguistic resources are needed for `Init`, not for building the library or
 using unrelated operators. The host separately loads and executes the matching
 POS model. The model file is not opened by Extensions initialization or preparation.
 
-The code requires C++17. Its sources enable exceptions locally, including when
-`OCOS_ENABLE_CPP_EXCEPTIONS=OFF` or the host ORT build disables exceptions.
-`Init`, `PreparePOSFeatures`, and `Compute` convert internal errors to `OrtxStatus`; existing operators'
-exception settings are unchanged.
+The code requires C++17. G2P enables exception handling for its own source
+files even when `OCOS_ENABLE_CPP_EXCEPTIONS=OFF` or the host ORT build disables
+exceptions. It does not change the shared MSVC STL settings or the exception
+settings of unrelated operators. `Init`, `PreparePOSFeatures`, and `Compute`
+translate internal errors to `OrtxStatus`.
 
 PCRE2 and utf8proc dependencies are configured through `cmake/externals`.
 They are reused if their targets already exist; configuration does not force
@@ -47,6 +49,7 @@ hardcoded.
 
 ort_extensions::G2PTokenizer tokenizer;
 ort_extensions::G2PTokenizerOptions options;
+options.espeak_library = trusted_espeak_library_path;  // Absolute path from the application.
 auto status = tokenizer.Init("en-US",
                              resource_directory, model_config_path, options);
 if (!status.IsOk()) {
@@ -145,21 +148,19 @@ pin. Fixtures explicitly supply Misaki's `EspeakFallback` from this revision.
 
 ### eSpeak runtime
 
-Deploy the native eSpeak binary and its matching language data together with
-`espeak.json`, which identifies the library/data paths and required engine
-version. The binary must match the application's OS and architecture. This
-adapter calls the external engine; it does not implement eSpeak's pronunciation
-engine or synthesis algorithms. It handles library lifetime, synchronization,
-punctuation preservation, and Misaki-compatible phoneme substitutions.
-Neither Python nor the phonemizer Python package is required at runtime.
-Missing libraries, data, voices, or incompatible versions fail initialization
-explicitly. There is no alternative fallback silently selected on failure.
-Only load trusted deployments: `espeak.json` currently selects native code,
-and the engine version is checked after the library has been loaded.
+Fallback is enabled by default. The application supplies the trusted native
+library as an absolute path via `G2PTokenizerOptions::espeak_library`. The
+model's `espeak.json` provides only the required version and a data path within
+the G2P resource directory. It cannot select the library. Missing or
+incompatible resources fail initialization. Set `fallback = false` to use
+the dictionary and rules alone; no eSpeak library or data is then read and
+unresolved words use the configured unknown marker.
 
-The module is cached per resource location, and eSpeak voice selection and
-phonemization are serialized because its C API uses global state. US and British
-tokenizers can safely coexist. These calls produce phonemes, not audio.
+The adapter calls eSpeak NG for phonemes, not audio. Voice selection and
+phonemization share a lock so US and UK tokenizers can coexist. One library
+and data location are active at a time. Destroy the tokenizers, then call
+`ort_extensions::ShutdownG2P()` during normal runtime teardown to unload eSpeak.
+Do not call it from DLL detach. GenAI calls it through `OgaShutdown()`.
 
 eSpeak NG is GPL-3.0-or-later. Redistributing or linking it requires meeting its
 license obligations, including corresponding-source requirements; using a
@@ -202,9 +203,10 @@ need not contain upstream Python reference source or Unicode source-data files.
 
 - `G2PTransformer` defines language-specific preparation and pronunciation interfaces.
 - `G2PTransformerEnglish` contains the English rules, POS feature/tag handling, and eSpeak fallback.
-- `G2PVocabLookup` loads the checkpoint configuration and produces the final
-  Extensions tensor. A different vocabulary table does not require another
-  lookup subclass.
+- `G2PVocabLookup` is Kokoro-specific but language-independent. It reads
+  `vocab`, `n_token`, and `plbert.max_position_embeddings` from the Kokoro
+  checkpoint config and produces the final token ID tensor. Other Kokoro
+  languages can reuse it without changing the lookup.
 
 `g2p_utils.h/.cc` groups the shared UTF-8/JSON/status/string helpers in the
 stateless `G2PUtils` class alongside the initialized `Unicode` and `Regex`
@@ -264,22 +266,22 @@ Fixed reference input/output examples are checked into
 frontend tokens/feature hashes, and direct eSpeak cases. These are test inputs
 and expected answers, not code that computes its own expected results.
 
-Place the deployed linguistic/eSpeak resources from the model distribution (or
+Place the deployed linguistic resources from the model distribution (or
 an existing local resource bundle) in `test/data/g2p_english`. Configure with
 `OCOS_ENABLE_CTEST=ON`. The POS graph is not needed for Extensions tests, and
 the G2P test target does not link to an ONNX Runtime library:
 
 ```powershell
+$env:ORTX_TEST_ESPEAK_LIBRARY_PATH = 'C:\trusted-runtime\espeak-ng.dll'
 cmake --build build --config Release --target g2p_english_test
 ctest --test-dir build -C Release -R "^g2p_english_test$" --output-on-failure
 ```
 
 Tests use the shared `add_test_target` harness and its normal test data,
-including the harness's normal data copying and iOS/XCTest handling. There is
-no G2P-specific test-data environment variable. The parity target is configured
-only when the external linguistic/eSpeak resource configuration exists; CMake reports missing
-prerequisites without blocking ordinary library builds or unrelated tests.
-Once configured, missing/corrupt resources fail explicitly.
+including the harness's normal data copying and iOS/XCTest handling. The
+target is configured when staged linguistic resources exist. The eSpeak cases
+also require an explicit `ORTX_TEST_ESPEAK_LIBRARY_PATH`; they skip without it.
+If a path is supplied, missing or corrupt resources fail explicitly.
 
 Checks cover both accents, all internal token fields, all English tokenizer
 exceptions, POS features/tags, malformed input, initialization/error semantics,

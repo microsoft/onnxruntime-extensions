@@ -173,11 +173,12 @@ struct G2PTransformerEnglish::Impl : Initialization {
         unicode(G2PUtils::LoadJson(CheckedDirectory(directory) / "unicode.json")),
         frontend(directory, unicode),
         pronouncer(directory, unicode, british),
-        fallback(directory, british, options.version, unicode),
         subtokens(
             G2PUtils::ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
                              U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
-                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {}
+                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
+    if (options.fallback) fallback.emplace(directory, options.espeak_library, british, options.version, unicode);
+  }
 
   Text Preprocess(View input, std::vector<Text>& words, std::map<size_t, Feature>& features) const {
     const auto bytes = G2PUtils::ToUtf8(unicode.Trim(input, false));
@@ -365,8 +366,8 @@ struct G2PTransformerEnglish::Impl : Initialization {
         token.phonemes = result.phonemes;
         token.rating = result.rating;
       }
-      if (!token.phonemes) {
-        token.phonemes = fallback.Pronounce(token.text);
+      if (!token.phonemes && fallback) {
+        token.phonemes = fallback->Pronounce(token.text);
         token.rating = 2;
       }
       context = Advance(context, token.phonemes, token);
@@ -402,7 +403,7 @@ struct G2PTransformerEnglish::Impl : Initialization {
           if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); })) {
             token.phonemes = U"";
             token.source_rating = 3;
-          } else {
+          } else if (fallback) {
             use_fallback = true;
             break;
           }
@@ -411,7 +412,7 @@ struct G2PTransformerEnglish::Impl : Initialization {
       }
     }
     if (use_fallback) {
-      tokens[0].phonemes = fallback.Pronounce(Merge(tokens, 0, tokens.size(), unicode).text);
+      tokens[0].phonemes = fallback->Pronounce(Merge(tokens, 0, tokens.size(), unicode).text);
       tokens[0].source_rating = 2;
       for (size_t i = 1; i < tokens.size(); ++i) {
         tokens[i].phonemes = U"";
@@ -468,7 +469,7 @@ struct G2PTransformerEnglish::Impl : Initialization {
   Unicode unicode;
   Frontend frontend;
   Pronouncer pronouncer;
-  EspeakFallback fallback;
+  std::optional<EspeakFallback> fallback;
   Regex links{R"(\[([^\]]+)\]\(([^\)]*)\))"};
   Regex subtokens;
 };

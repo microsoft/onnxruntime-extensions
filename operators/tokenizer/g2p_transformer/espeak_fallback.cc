@@ -4,7 +4,6 @@
 
 #include "espeak_fallback.h"
 
-#include <map>
 #include <mutex>
 
 #ifdef _WIN32
@@ -41,7 +40,7 @@ void CloseLibrary(void* library) {
 void* OpenLibrary(const std::filesystem::path& path) {
 #ifdef _WIN32
   auto* library =
-      LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+      LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!library)
     throw std::runtime_error("English G2P: cannot load eSpeak library, Windows error " +
                              std::to_string(GetLastError()));
@@ -141,31 +140,63 @@ struct EspeakFallback::Library {
   bool initialized = false;
 };
 
-EspeakFallback::EspeakFallback(const std::filesystem::path& directory, bool british, std::string version,
-                               const Unicode& unicode)
-    : british_(british), version_(std::move(version)), unicode_(unicode) {
-  // eSpeak has process-global voice state. Share each module and serialize its use.
+struct EspeakFallback::Runtime {
+  std::filesystem::path path;
+  std::shared_ptr<Library> library;
+};
+
+EspeakFallback::Runtime*& EspeakFallback::ActiveRuntime() {
+  // No static destructor: unloading native code during Windows DLL detach is unsafe.
+  static Runtime* runtime = nullptr;
+  return runtime;
+}
+
+void EspeakFallback::Shutdown() {
   std::lock_guard<std::mutex> lock(EspeakMutex());
-  static std::map<std::filesystem::path, std::shared_ptr<Library>> libraries;
+  auto*& runtime = ActiveRuntime();
+  delete runtime;
+  runtime = nullptr;
+}
+
+EspeakFallback::EspeakFallback(const std::filesystem::path& directory, const std::filesystem::path& library,
+                               bool british, std::string version, const Unicode& unicode)
+    : british_(british), version_(std::move(version)), unicode_(unicode) {
+  if (!library.is_absolute())
+    throw std::invalid_argument("English G2P: eSpeak fallback requires an absolute library path from the runtime");
+  const auto key = CanonicalPath(library);
   const auto config = G2PUtils::LoadJson(directory / "espeak.json");
-  const auto key = CanonicalPath(directory / config.at("library").get<std::string>());
-  const auto data = CanonicalPath(directory / config.at("data").get<std::string>());
+  const auto root = CanonicalPath(directory);
+  const auto data_path = std::filesystem::u8path(config.at("data").get<std::string>());
+  if (data_path.empty() || data_path.has_root_path())
+    throw std::invalid_argument("English G2P: eSpeak data must be relative to the resource directory");
+  const auto data = CanonicalPath(root / data_path);
+  const auto relative = data.lexically_relative(root);
+  if (relative.empty() || *relative.begin() == "..")
+    throw std::invalid_argument("English G2P: eSpeak data must stay inside the resource directory");
   const auto version_string = config.at("version").get<std::string>();
-  auto entry = libraries.find(key);
-  if (entry == libraries.end())
-    entry = libraries.emplace(key, std::make_shared<Library>(key, data, version_string)).first;
-  library_ = entry->second;
-  if (library_->data_directory != data || library_->expected_version != version_string)
-    throw std::invalid_argument("English G2P: conflicting eSpeak resources for an already loaded library");
-  if (library_->SelectVoice(british_) != 0)
+  // eSpeak has process-global state; serialize loading, voice selection, and teardown.
+  std::lock_guard<std::mutex> lock(EspeakMutex());
+  auto*& runtime = ActiveRuntime();
+  std::unique_ptr<Runtime> pending;
+  if (!runtime)
+    pending = std::make_unique<Runtime>(Runtime{key, std::make_shared<Library>(key, data, version_string)});
+  else if (runtime->path != key || runtime->library->data_directory != data ||
+           runtime->library->expected_version != version_string)
+    throw std::invalid_argument("English G2P: conflicting eSpeak library or data for the active runtime");
+  const auto& engine = (pending ? pending.get() : runtime)->library;
+  if (engine->SelectVoice(british_) != 0)
     throw std::runtime_error("English G2P: eSpeak English voice is unavailable");
+  library_ = engine;
+  if (pending) runtime = pending.release();
 }
 
 Text EspeakFallback::Pronounce(View word) const {
   Text phones;
   {
     std::lock_guard<std::mutex> lock(EspeakMutex());
-    if (library_->SelectVoice(british_) != 0)
+    const auto engine = library_.lock();
+    if (!engine) throw std::runtime_error("English G2P: eSpeak runtime has been shut down");
+    if (engine->SelectVoice(british_) != 0)
       throw std::runtime_error("English G2P: cannot select the eSpeak English voice");
     size_t start = 0;
     for (size_t i = 0; i < word.size();) {
@@ -176,11 +207,11 @@ Text EspeakFallback::Pronounce(View word) const {
       size_t left = i;
       while (left > start && unicode_.Space(word[left - 1])) --left;
       while (i < word.size() && (G2PUtils::Has(Punctuation, word[i]) || unicode_.Space(word[i]))) ++i;
-      phones += unicode_.Trim(library_->Run(word.substr(start, left - start)));
+      phones += unicode_.Trim(engine->Run(word.substr(start, left - start)));
       phones += word.substr(left, i - left);
       start = i;
     }
-    phones += unicode_.Trim(library_->Run(word.substr(start)));
+    phones += unicode_.Trim(engine->Run(word.substr(start)));
   }
   phones = unicode_.Trim(phones);
   phones = G2PUtils::Replace(G2PUtils::Replace(phones, U"\n", U" "), U"  ", U" ");

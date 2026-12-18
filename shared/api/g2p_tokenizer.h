@@ -22,6 +22,9 @@ struct G2PTokenizerOptions {
   bool preprocess = true;
   std::string version;
   std::string unknown = "\xE2\x9D\x93";
+  bool fallback = true;
+  // Trusted absolute path supplied by the caller, never read from model resources.
+  std::filesystem::path espeak_library;
 };
 
 class G2PPreparedInput {
@@ -64,5 +67,8 @@ class G2PTokenizer {
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };
+
+// Call during runtime shutdown, not from a DLL detach handler. Destroy tokenizers first.
+void ShutdownG2P();
 
 }  // namespace ort_extensions

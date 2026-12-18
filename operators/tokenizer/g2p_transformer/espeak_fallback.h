@@ -9,12 +9,16 @@ namespace ort_extensions::english_g2p {
 
 class EspeakFallback {
  public:
-  EspeakFallback(const std::filesystem::path& directory, bool british, std::string version, const Unicode& unicode);
+  EspeakFallback(const std::filesystem::path& directory, const std::filesystem::path& library,
+                 bool british, std::string version, const Unicode& unicode);
   Text Pronounce(View word) const;
+  static void Shutdown();
 
  private:
   struct Library;
-  std::shared_ptr<Library> library_;
+  struct Runtime;
+  static Runtime*& ActiveRuntime();
+  std::weak_ptr<Library> library_;
   bool british_;
   std::string version_;
   const Unicode& unicode_;

@@ -9,6 +9,8 @@
 
 namespace ort_extensions {
 
+// Kokoro-specific phoneme-to-ID lookup, shared by languages that use Kokoro's
+// vocabulary format and token conventions.
 class G2PVocabLookup {
  public:
   OrtxStatus Init(const std::filesystem::path& model_config);

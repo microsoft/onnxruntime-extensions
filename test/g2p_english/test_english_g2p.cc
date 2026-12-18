@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <future>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <gsl/util>
@@ -22,6 +23,24 @@ using Json = detail::Json;
 
 std::filesystem::path Assets() { return std::filesystem::path("data") / "g2p_english"; }
 std::filesystem::path Cases() { return std::filesystem::path("data") / "g2p_english_cases"; }
+
+std::filesystem::path TestLibrary() {
+#ifdef _WIN32
+  wchar_t* path = nullptr;
+  _wdupenv_s(&path, nullptr, L"ORTX_TEST_ESPEAK_LIBRARY_PATH");
+  const std::unique_ptr<wchar_t, decltype(&std::free)> owned(path, &std::free);
+  return path ? std::filesystem::path(path) : std::filesystem::path{};
+#else
+  const auto* path = std::getenv("ORTX_TEST_ESPEAK_LIBRARY_PATH");
+  return path ? std::filesystem::u8path(path) : std::filesystem::path{};
+#endif
+}
+
+G2PTokenizerOptions WithoutFallback() {
+  G2PTokenizerOptions options;
+  options.fallback = false;
+  return options;
+}
 
 std::vector<float> ScoresForTags(const std::vector<std::string>& tags) {
   // Compute consumes argmax labels, so fixed tags can be supplied as one-hot score rows.
@@ -141,9 +160,13 @@ TEST(EnglishG2P, ReferenceTokenizationFeaturesAndSuppliedTags) {
 }
 
 TEST(EnglishG2P, CompleteAmericanAndBritishReferenceOutput) {
+  const auto library = TestLibrary();
+  if (library.empty()) GTEST_SKIP() << "Set ORTX_TEST_ESPEAK_LIBRARY_PATH to the trusted eSpeak binary.";
+  auto shutdown = gsl::finally([] { ShutdownG2P(); });
   for (const auto british : {false, true}) {
     const auto path = Assets();
     G2PTokenizerOptions defaults;
+    defaults.espeak_library = library;
     const auto* locale = british ? "en-GB" : "en-US";
     G2PTransformerEnglish g2p;
     const auto init = g2p.Init(locale, path, defaults);
@@ -175,7 +198,7 @@ TEST(EnglishG2P, RejectsInvalidInputAndUnsupportedResources) {
   std::unique_ptr<G2PTransformer::PreparedInput> prepared;
   ortc::Tensor<int64_t> uninitialized(&CppAllocator::Instance());
   EXPECT_EQ(g2p.PreparePOSFeatures("text", prepared, uninitialized).Code(), kOrtxErrorInvalidArgument);
-  auto status = g2p.Init("en-US", Assets());
+  auto status = g2p.Init("en-US", Assets(), WithoutFallback());
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   for (const auto& text : {std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3)}) {
     ortc::Tensor<int64_t> features(&CppAllocator::Instance());
@@ -193,7 +216,7 @@ TEST(EnglishG2P, RejectsInvalidInputAndUnsupportedResources) {
 
 TEST(EnglishG2P, PreservesEmptyVersusUnsetAndConcurrentCalls) {
   G2PTransformerEnglish g2p;
-  const auto status = g2p.Init("en-US", Assets());
+  const auto status = g2p.Init("en-US", Assets(), WithoutFallback());
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   EXPECT_TRUE(Phonemize(g2p, "", {}).tokens.empty());
   const auto empty = Phonemize(g2p, "[word](///)", ScoresForTags({"NN"}));
@@ -209,11 +232,15 @@ TEST(EnglishG2P, PreservesEmptyVersusUnsetAndConcurrentCalls) {
 }
 
 TEST(G2PTokenizer, MatchesReferenceTokensThroughVocabulary) {
+  const auto library = TestLibrary();
+  if (library.empty()) GTEST_SKIP() << "Set ORTX_TEST_ESPEAK_LIBRARY_PATH to the trusted eSpeak binary.";
+  auto shutdown = gsl::finally([] { ShutdownG2P(); });
   const auto config_path = std::filesystem::path("data") / "kokoro_config.json";
   const auto vocab = detail::G2PUtils::LoadJson(config_path).at("vocab");
   detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
   for (const bool british : {false, true}) {
     G2PTokenizerOptions defaults;
+    defaults.espeak_library = library;
     const auto* locale = british ? "en-gb" : "en-US";
     G2PTokenizer tokenizer;
     auto status = tokenizer.Init(locale, Assets(), config_path, defaults);
@@ -261,7 +288,7 @@ TEST(G2PTokenizer, ReportsErrorsPreservesInitializationAndSupportsConcurrentCall
     if (!status.IsOk()) throw std::runtime_error(status.ToString());
     return std::vector<int64_t>(output.Data(), output.Data() + output.NumberOfElement());
   };
-  auto status = tokenizer.Init("en-US", Assets(), config_path);
+  auto status = tokenizer.Init("en-US", Assets(), config_path, WithoutFallback());
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   const auto scores = ScoresForTags({"DT", "NN", "."});
   const auto expected = run("The apple.", scores);
@@ -291,7 +318,7 @@ TEST(G2PTokenizer, ReportsErrorsPreservesInitializationAndSupportsConcurrentCall
 TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
   const auto config = std::filesystem::path("data") / "kokoro_config.json";
   G2PTokenizer tokenizer;
-  ASSERT_TRUE(tokenizer.Init("en-US", Assets(), config).IsOk());
+  ASSERT_TRUE(tokenizer.Init("en-US", Assets(), config, WithoutFallback()).IsOk());
   G2PPreparedInput apple, banana;
   ortc::Tensor<int64_t> apple_features(&CppAllocator::Instance());
   ortc::Tensor<int64_t> banana_features(&CppAllocator::Instance());
@@ -314,7 +341,7 @@ TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
   ortc::Tensor<int64_t> moved_from(&CppAllocator::Instance());
   EXPECT_EQ(tokenizer.Compute(apple, apple_scores, moved_from).Code(), kOrtxErrorInvalidArgument);
   G2PTokenizer other;
-  ASSERT_TRUE(other.Init("en-US", Assets(), config).IsOk());
+  ASSERT_TRUE(other.Init("en-US", Assets(), config, WithoutFallback()).IsOk());
   ortc::Tensor<int64_t> foreign(&CppAllocator::Instance());
   EXPECT_EQ(other.Compute(moved, apple_scores, foreign).Code(), kOrtxErrorInvalidArgument);
   EXPECT_EQ(tokenizer.Init("en-US", Assets() / "missing", config).Code(), kOrtxErrorInvalidFile);
@@ -325,7 +352,7 @@ TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
   EXPECT_EQ(second.get(), expected_banana);
   G2PTokenizer relocated = std::move(tokenizer);
   EXPECT_EQ(complete(relocated, moved, apple_scores), expected_apple);
-  ASSERT_TRUE(relocated.Init("en-US", Assets(), config).IsOk());
+  ASSERT_TRUE(relocated.Init("en-US", Assets(), config, WithoutFallback()).IsOk());
   ortc::Tensor<int64_t> stale(&CppAllocator::Instance());
   EXPECT_EQ(relocated.Compute(moved, apple_scores, stale).Code(), kOrtxErrorInvalidArgument);
   EXPECT_FALSE(stale);
@@ -333,8 +360,8 @@ TEST(G2PTokenizer, PreparedRequestsRemainIndependentAndTrackInitialization) {
 
 TEST(G2PTokenizer, RejectsInvalidScoresAndInvalidatesFailedPreparation) {
   G2PTokenizer tokenizer;
-  ASSERT_TRUE(
-      tokenizer.Init("en-US", Assets(), std::filesystem::path("data") / "kokoro_config.json").IsOk());
+  ASSERT_TRUE(tokenizer.Init("en-US", Assets(), std::filesystem::path("data") / "kokoro_config.json",
+                            WithoutFallback()).IsOk());
   G2PPreparedInput prepared;
   ortc::Tensor<int64_t> features(&CppAllocator::Instance());
   ASSERT_TRUE(tokenizer.PreparePOSFeatures("The apple.", prepared, features).IsOk());
@@ -394,17 +421,14 @@ TEST(G2PTokenizer, CompletePipelineDoesNotRequireThePosModelFile) {
                                        "numbers.json",  "us.gold.json", "us.silver.json"};
   auto cleanup = gsl::finally([&] {
     for (const auto& file : files) std::filesystem::remove(temporary / file);
-    std::filesystem::remove(temporary / "espeak.json");
     std::filesystem::remove(temporary);
   });
   for (const auto& file : files) std::filesystem::copy_file(Assets() / file, temporary / file);
-  auto config = detail::G2PUtils::LoadJson(Assets() / "espeak.json");
-  config["library"] = std::filesystem::canonical(Assets() / config.at("library").get<std::string>()).u8string();
-  config["data"] = std::filesystem::canonical(Assets() / config.at("data").get<std::string>()).u8string();
-  std::ofstream(temporary / "espeak.json") << config.dump();
   ASSERT_FALSE(std::filesystem::exists(temporary / "tagger.onnx"));
   G2PTokenizer tokenizer;
-  auto status = tokenizer.Init("en-US", temporary, std::filesystem::path("data") / "kokoro_config.json");
+  const auto config = std::filesystem::path("data") / "kokoro_config.json";
+  EXPECT_EQ(tokenizer.Init("en-US", temporary, config).Code(), kOrtxErrorInvalidArgument);
+  auto status = tokenizer.Init("en-US", temporary, config, WithoutFallback());
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   G2PPreparedInput prepared;
   ortc::Tensor<int64_t> features(&CppAllocator::Instance());
@@ -416,21 +440,31 @@ TEST(G2PTokenizer, CompletePipelineDoesNotRequireThePosModelFile) {
   status = tokenizer.Compute(prepared, scores, ids);
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   EXPECT_GT(ids.NumberOfElement(), 2);
+
+  ortc::Tensor<int64_t> unknown(&CppAllocator::Instance());
+  status = Tokenize(tokenizer, std::string(63, 'q'), unknown, ScoresForTags({"NN"}));
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  ASSERT_EQ(unknown.NumberOfElement(), 2);
+  EXPECT_EQ(unknown.Data()[0], 0);
+  EXPECT_EQ(unknown.Data()[1], 0);
 }
 
 TEST(EnglishG2P, EspeakMatchesReferenceAndIsolatesAccentsAcrossConcurrentCalls) {
+  const auto library = TestLibrary();
+  if (library.empty()) GTEST_SKIP() << "Set ORTX_TEST_ESPEAK_LIBRARY_PATH to the trusted eSpeak binary.";
+  auto shutdown = gsl::finally([] { ShutdownG2P(); });
   detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
   for (const auto& fixture : detail::G2PUtils::LoadJson(Cases() / "espeak.fixtures.json")) {
     SCOPED_TRACE(fixture.dump());
-    detail::EspeakFallback fallback(Assets(), fixture.at("british").get<bool>(),
+    detail::EspeakFallback fallback(Assets(), library, fixture.at("british").get<bool>(),
                                     fixture.at("version").is_null() ? "" : fixture.at("version").get<std::string>(),
                                     unicode);
     EXPECT_EQ(
         detail::G2PUtils::ToUtf8(fallback.Pronounce(detail::G2PUtils::FromUtf8(fixture.at("word").get<std::string>()))),
         fixture.at("phonemes").get<std::string>());
   }
-  detail::EspeakFallback american(Assets(), false, "", unicode);
-  detail::EspeakFallback british(Assets(), true, "", unicode);
+  detail::EspeakFallback american(Assets(), library, false, "", unicode);
+  detail::EspeakFallback british(Assets(), library, true, "", unicode);
   const auto us = american.Pronounce(U"quuxify");
   const auto gb = british.Pronounce(U"quuxify");
   auto first = std::async(std::launch::async, [&] {
@@ -443,36 +477,42 @@ TEST(EnglishG2P, EspeakMatchesReferenceAndIsolatesAccentsAcrossConcurrentCalls) 
   second.get();
 }
 
-TEST(EnglishG2P, EspeakResourceFailuresPreserveAnAlreadyLoadedEngine) {
+TEST(EnglishG2P, EspeakUsesRuntimePathAndSupportsExplicitShutdown) {
+  const auto library = TestLibrary();
+  if (library.empty()) GTEST_SKIP() << "Set ORTX_TEST_ESPEAK_LIBRARY_PATH to the trusted eSpeak binary.";
+  auto shutdown = gsl::finally([] { ShutdownG2P(); });
   detail::Unicode unicode(detail::G2PUtils::LoadJson(Assets() / "unicode.json"));
-  detail::EspeakFallback working(Assets(), false, "", unicode);
-  const auto expected = working.Pronounce(U"quuxify");
-  const auto temporary = std::filesystem::temp_directory_path() /
-                         ("ortx_espeak_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto temporary =
+      std::filesystem::absolute(Assets().parent_path()) /
+      ("ortx_espeak_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   ASSERT_TRUE(std::filesystem::create_directory(temporary));
   auto cleanup = gsl::finally([&] {
     std::filesystem::remove(temporary / "espeak.json");
-    std::filesystem::remove(temporary / "empty.dll");
     std::filesystem::remove(temporary);
   });
   auto config = detail::G2PUtils::LoadJson(Assets() / "espeak.json");
-  config["library"] = std::filesystem::canonical(Assets() / config.at("library").get<std::string>()).u8string();
-  config["data"] = std::filesystem::canonical(Assets() / config.at("data").get<std::string>()).u8string();
-  config["version"] = "incompatible";
-  auto initialize = [&]() {
+  config["library"] = "missing-model-selected-library";
+  config.erase("data");
+  auto initialize = [&](const std::filesystem::path& path) {
     std::ofstream(temporary / "espeak.json") << config.dump();
     return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-      detail::EspeakFallback invalid(temporary, false, "", unicode);
+      detail::EspeakFallback invalid(temporary, path, false, "", unicode);
       return {};
     });
   };
-  EXPECT_EQ(initialize().Code(), kOrtxErrorInvalidArgument);
-  config["library"] = "missing.dll";
-  EXPECT_EQ(initialize().Code(), kOrtxErrorInvalidFile);
-  config["library"] = "empty.dll";
-  std::ofstream(temporary / "empty.dll").close();
-  EXPECT_EQ(initialize().Code(), kOrtxErrorInternal);
-  EXPECT_EQ(working.Pronounce(U"quuxify"), expected);
+  EXPECT_EQ(initialize({}).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(initialize(temporary / "missing.dll").Code(), kOrtxErrorInvalidFile);
+  config["data"] = "../g2p_english";
+  EXPECT_EQ(initialize(library).Code(), kOrtxErrorInvalidArgument);
+
+  detail::EspeakFallback working(Assets(), library, false, "", unicode);
+  const auto expected = working.Pronounce(U"quuxify");
+  EXPECT_FALSE(expected.empty());
+  ShutdownG2P();
+  EXPECT_THROW(working.Pronounce(U"quuxify"), std::runtime_error);
+  detail::EspeakFallback reloaded(Assets(), library, false, "", unicode);
+  EXPECT_EQ(reloaded.Pronounce(U"quuxify"), expected);
+  EXPECT_THROW(working.Pronounce(U"quuxify"), std::runtime_error);
 }
 
 }  // namespace
