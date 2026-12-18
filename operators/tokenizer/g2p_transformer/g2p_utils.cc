@@ -185,10 +185,14 @@ auto AllocateMatchData(pcre2_code* code) {
   return data;
 }
 
-std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, std::string_view value, size_t offset,
-                                bool checked_utf8) {
+bool IsContinuation(char byte) { return (static_cast<uint8_t>(byte) & 0xc0) == 0x80; }
+
+// The subject is valid UTF-8 cut at character boundaries (Utf8Text), so PCRE2 need not validate it again.
+std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, const Utf8Text& subject, size_t offset) {
+  if (!subject.IsBoundary(offset)) throw std::out_of_range("G2P: regex offset is not a UTF-8 character boundary");
+  const auto value = subject.View();
   const auto count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset,
-                                 checked_utf8 ? PCRE2_NO_UTF_CHECK : 0, data, nullptr);
+                                 PCRE2_NO_UTF_CHECK, data, nullptr);
   if (count == PCRE2_ERROR_NOMATCH) return {};
   if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
   const auto* positions = pcre2_get_ovector_pointer(data);
@@ -203,6 +207,24 @@ std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, std::s
 }
 
 }  // namespace
+
+Utf8Text::Utf8Text(std::string_view value) : value_(value) {
+  // utf8proc_iterate enforces RFC 3629, the same rules as PCRE2: no overlongs, surrogates, or values above U+10FFFF.
+  for (size_t offset = 0; offset < value.size();) G2PUtils::NextCodePoint(value, offset);
+}
+
+bool Utf8Text::IsBoundary(size_t offset) const {
+  return offset == value_.size() || (offset < value_.size() && !IsContinuation(value_[offset]));
+}
+
+Utf8Text Utf8Text::Substr(size_t begin, size_t count) const {
+  if (begin > value_.size()) throw std::out_of_range("G2P: UTF-8 sub-view starts past the end");
+  count = (std::min)(count, value_.size() - begin);
+  if (!IsBoundary(begin) || !IsBoundary(begin + count)) throw std::out_of_range("G2P: UTF-8 sub-view cuts a character");
+  Utf8Text result;
+  result.value_ = value_.substr(begin, count);
+  return result;
+}
 
 struct Regex::Impl {
   std::unique_ptr<pcre2_code, decltype(&pcre2_code_free)> code{nullptr, &pcre2_code_free};
@@ -230,18 +252,17 @@ Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
   }
 }
 
-std::optional<RegexMatch> Regex::Find(std::string_view value, size_t offset, bool checked_utf8) const {
+std::optional<RegexMatch> Regex::Find(const Utf8Text& value, size_t offset) const {
   auto data = AllocateMatchData(impl_->code.get());
-  return Match(impl_->code.get(), data.get(), value, offset, checked_utf8);
+  return Match(impl_->code.get(), data.get(), value, offset);
 }
 
-std::vector<RegexMatch> Regex::All(std::string_view value) const {
+std::vector<RegexMatch> Regex::All(const Utf8Text& value) const {
   std::vector<RegexMatch> result;
   auto data = AllocateMatchData(impl_->code.get());
   size_t offset = 0;
   while (offset <= value.size()) {
-    // The first call validates the whole subject; later offsets are character boundaries within it.
-    auto match = Match(impl_->code.get(), data.get(), value, offset, !result.empty());
+    auto match = Match(impl_->code.get(), data.get(), value, offset);
     if (!match) break;
     offset = match->end;
     const bool empty = match->begin == match->end;
@@ -249,7 +270,7 @@ std::vector<RegexMatch> Regex::All(std::string_view value) const {
     if (empty) {
       if (offset == value.size()) break;
       ++offset;
-      while (offset < value.size() && (static_cast<uint8_t>(value[offset]) & 0xc0) == 0x80) ++offset;
+      while (offset < value.size() && IsContinuation(value.View()[offset])) ++offset;
     }
   }
   return result;

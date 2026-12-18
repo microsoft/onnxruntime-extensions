@@ -160,7 +160,7 @@ struct G2PTransformerEnglish::Impl {
     const auto bytes = G2PUtils::ToUtf8(unicode.Trim(input, false));
     Text text;
     size_t consumed = 0;
-    for (const auto& match : links.All(bytes)) {
+    for (const auto& match : links.All(Utf8Text(bytes))) {
       const auto plain = G2PUtils::FromUtf8(std::string_view(bytes).substr(consumed, match.begin - consumed));
       text += plain;
       const auto preceding = unicode.Words(plain);
@@ -269,7 +269,8 @@ struct G2PTransformerEnglish::Impl {
       const auto& source = tokens[i];
       std::vector<Token> parts;
       if (!source.alias && !source.phonemes) {
-        for (const auto& match : subtokens.All(G2PUtils::ToUtf8(source.text))) {
+        const auto bytes = G2PUtils::ToUtf8(source.text);
+        for (const auto& match : subtokens.All(Utf8Text(bytes))) {
           Token token;
           token.text = G2PUtils::FromUtf8(match.groups[0]);
           token.tag = source.tag;

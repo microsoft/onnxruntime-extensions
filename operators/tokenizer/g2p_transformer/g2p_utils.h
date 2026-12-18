@@ -107,16 +107,34 @@ struct RegexMatch {
   std::vector<std::string> groups;
 };
 
+// A view of UTF-8 validated once at construction. Sub-views can only be cut at character boundaries, checked in O(1),
+// so they stay valid without rescanning. Regex trusts this type to skip PCRE2's per-call validation, which rescans the
+// subject to its end and made repeated affix searches quadratic. The viewed bytes must outlive the Utf8Text.
+class Utf8Text {
+ public:
+  explicit Utf8Text(std::string_view value);  // Throws std::invalid_argument on invalid UTF-8.
+  explicit Utf8Text(std::string&&) = delete;  // Would view a temporary.
+  std::string_view View() const { return value_; }
+  size_t size() const { return value_.size(); }
+  bool empty() const { return value_.empty(); }
+  bool IsBoundary(size_t offset) const;
+  // Throws std::out_of_range unless both ends of the sub-view are character boundaries.
+  Utf8Text Substr(size_t begin, size_t count = std::string_view::npos) const;
+
+ private:
+  Utf8Text() = default;
+  std::string_view value_;
+};
+
 class Regex {
  public:
   explicit Regex(const std::string& expression);
   ~Regex();
   Regex(Regex&&) noexcept;
   Regex& operator=(Regex&&) noexcept;
-  // PCRE2 validates UTF-8 from the offset to the end of the subject on every call. Pass checked_utf8 only when
-  // value lies at character boundaries within a subject that an earlier call already validated.
-  std::optional<RegexMatch> Find(std::string_view value, size_t offset = 0, bool checked_utf8 = false) const;
-  std::vector<RegexMatch> All(std::string_view value) const;
+  // offset must be a character boundary of value.
+  std::optional<RegexMatch> Find(const Utf8Text& value, size_t offset = 0) const;
+  std::vector<RegexMatch> All(const Utf8Text& value) const;
 
  private:
   struct Impl;
@@ -127,4 +145,5 @@ class Regex {
 
 namespace ort_extensions::english_g2p {
 using g2p::Regex;
+using g2p::Utf8Text;
 }  // namespace ort_extensions::english_g2p
