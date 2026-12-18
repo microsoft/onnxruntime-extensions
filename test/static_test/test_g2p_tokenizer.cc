@@ -15,14 +15,19 @@ using namespace ort_extensions;
 
 class G2PVocabLookupTest : public testing::Test {
  protected:
-  void SetUp() override {
-    config_ =
-        std::filesystem::temp_directory_path() /
-        ("ortx_g2p_vocab_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+  void TearDown() override {
+    for (const auto& path : written_) {
+      std::error_code error;
+      std::filesystem::remove(path, error);
+    }
   }
-  void TearDown() override { std::filesystem::remove(config_); }
 
+  // Each write uses a new file so a scanner holding the previous one cannot fail the test.
   void Write(std::string_view json) {
+    config_ = std::filesystem::temp_directory_path() /
+              ("ortx_g2p_vocab_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
+               std::to_string(written_.size()) + ".json");
+    written_.push_back(config_);
     std::ofstream file(config_, std::ios::binary);
     ASSERT_TRUE(file);
     file << json;
@@ -30,6 +35,7 @@ class G2PVocabLookupTest : public testing::Test {
   }
 
   std::filesystem::path config_;
+  std::vector<std::filesystem::path> written_;
 };
 
 TEST(G2PTokenizer, UninitializedComputeReportsErrorWithoutAllocatingOutput) {

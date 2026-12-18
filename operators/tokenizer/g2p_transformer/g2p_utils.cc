@@ -4,10 +4,11 @@
 #include "g2p_utils.h"
 
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 #include <utf8proc.h>
 
@@ -77,12 +78,13 @@ std::vector<Text> G2PUtils::Split(View value, char32_t separator) {
   return result;
 }
 double G2PUtils::ParseNumber(View value) {
-  auto bytes = ToUtf8(value);
-  std::string_view input(bytes);
-  if (!input.empty() && input.front() == '+') input.remove_prefix(1);
+  // Floating-point std::from_chars is missing from Apple and Android libc++; use the classic locale instead.
+  const auto bytes = ToUtf8(value);
+  std::istringstream input(bytes);
+  input.imbue(std::locale::classic());
   double result = 0;
-  const auto status = std::from_chars(input.data(), input.data() + input.size(), result);
-  if (status.ec != std::errc{} || status.ptr != input.data() + input.size() || !std::isfinite(result)) {
+  input >> result;
+  if (input.fail() || input.peek() != std::char_traits<char>::eof() || !std::isfinite(result)) {
     throw std::invalid_argument("English G2P: invalid number " + bytes);
   }
   return result;
@@ -199,8 +201,8 @@ auto AllocateMatchData(pcre2_code* code) {
 }
 
 std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, std::string_view value, size_t offset) {
-  const auto count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0,
-                                 data, nullptr);
+  const auto count =
+      pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset, 0, data, nullptr);
   if (count == PCRE2_ERROR_NOMATCH) return {};
   if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
   const auto* positions = pcre2_get_ovector_pointer(data);

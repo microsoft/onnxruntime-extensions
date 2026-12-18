@@ -5,14 +5,44 @@
 #include "pronunciation.h"
 
 #include <array>
-#include <charconv>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <sstream>
 
 namespace ort_extensions::english_g2p {
 namespace {
 
 constexpr char32_t Primary = U'\u02c8', Secondary = U'\u02cc';
 constexpr View UsTaus = U"AIOWYiu\u00e6\u0251\u0259\u025b\u026a\u0279\u028a\u028c";
+
+// Python's repr() digits for a non-negative value, written without an exponent. Floating-point
+// std::to_chars is unavailable before macOS 13.3/iOS 16.3, so find the shortest round-trip precision.
+Text ShortestDecimal(double value) {
+  std::string scientific;
+  for (int precision = 0; precision <= std::numeric_limits<double>::max_digits10 - 1; ++precision) {
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << std::scientific << std::setprecision(precision) << value;
+    scientific = output.str();
+    std::istringstream input(scientific);
+    input.imbue(std::locale::classic());
+    double parsed = 0;
+    if (input >> parsed && parsed == value) break;
+  }
+  const auto exponent_at = scientific.find('e');
+  std::string digits = scientific.substr(0, exponent_at);
+  digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
+  const auto point = std::stoi(scientific.substr(exponent_at + 1)) + 1;
+  std::string fixed;
+  if (point <= 0)
+    fixed = "0." + std::string(static_cast<size_t>(-point), '0') + digits;
+  else if (static_cast<size_t>(point) >= digits.size())
+    fixed = digits + std::string(static_cast<size_t>(point) - digits.size(), '0');
+  else
+    fixed = digits.substr(0, static_cast<size_t>(point)) + "." + digits.substr(static_cast<size_t>(point));
+  return G2PUtils::FromUtf8(fixed);
+}
 
 bool IsOrdinal(View suffix) { return suffix == U"st" || suffix == U"nd" || suffix == U"rd" || suffix == U"th"; }
 Text Parent(View tag) {
@@ -113,8 +143,7 @@ Pronouncer::Dictionary Pronouncer::ReadDictionary(const std::filesystem::path& p
       variants.reserve(value.size());
       for (const auto& variant : value.items()) {
         std::optional<Text> phonemes;
-        if (!variant.value().is_null())
-          phonemes = G2PUtils::FromUtf8(variant.value().get<std::string>());
+        if (!variant.value().is_null()) phonemes = G2PUtils::FromUtf8(variant.value().get<std::string>());
         variants.emplace_back(G2PUtils::FromUtf8(variant.key()), std::move(phonemes));
       }
       if (!FindVariant(variants, U"DEFAULT"))
@@ -140,9 +169,8 @@ Pronouncer::Dictionary Pronouncer::ReadDictionary(const std::filesystem::path& p
 }
 
 const std::optional<Text>* Pronouncer::FindVariant(const Variants& variants, View tag) {
-  const auto found = std::find_if(variants.begin(), variants.end(), [tag](const auto& variant) {
-    return variant.first == tag;
-  });
+  const auto found =
+      std::find_if(variants.begin(), variants.end(), [tag](const auto& variant) { return variant.first == tag; });
   return found == variants.end() ? nullptr : &found->second;
 }
 
@@ -493,14 +521,7 @@ Pronunciation Pronouncer::Number(Text word, const Token& token) const {
       }
       extend(phrase, true, true);
     } else {
-      const auto value = G2PUtils::ParseNumber(word);
-      std::array<char, 768> buffer{};
-      const auto formatted =
-          std::to_chars(buffer.data(), buffer.data() + buffer.size(), value, std::chars_format::fixed);
-      if (formatted.ec != std::errc{}) throw std::out_of_range("English G2P: decimal conversion failed");
-      const auto decimal =
-          G2PUtils::FromUtf8(std::string_view(buffer.data(), static_cast<size_t>(formatted.ptr - buffer.data())));
-      const auto parts = G2PUtils::Split(decimal, U'.');
+      const auto parts = G2PUtils::Split(ShortestDecimal(G2PUtils::ParseNumber(word)), U'.');
       Text phrase = Cardinal(parts[0]);
       if (parts.size() > 1 && parts[1].find_first_not_of(U'0') != Text::npos) {
         phrase += U" point";

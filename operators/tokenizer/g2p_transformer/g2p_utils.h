@@ -14,7 +14,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -57,15 +56,9 @@ class G2PUtils {
       return {kOrtxErrorInvalidArgument, error.what()};
     } catch (const std::out_of_range& error) {
       return {kOrtxErrorOutOfRange, error.what()};
-    } catch (const std::logic_error& error) {
-      return {kOrtxErrorInternal, error.what()};
-    } catch (const std::runtime_error& error) {
-      return {kOrtxErrorInternal, error.what()};
     } catch (const std::bad_alloc& error) {
       return {kOrtxErrorOutOfMemory, error.what()};
-    } catch (const std::bad_optional_access& error) {
-      return {kOrtxErrorInternal, error.what()};
-    } catch (const std::bad_variant_access& error) {
+    } catch (const std::exception& error) {
       return {kOrtxErrorInternal, error.what()};
     }
   }

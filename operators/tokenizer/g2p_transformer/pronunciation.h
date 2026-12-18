@@ -25,8 +25,6 @@ struct Token {
   std::optional<Text> currency;
   Text num_flags;
   bool prespace = false;
-  std::optional<int> source_rating;
-  std::optional<int> rating;
 };
 
 struct Context {

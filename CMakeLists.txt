@@ -90,7 +90,7 @@ option(OCOS_ENABLE_OPENCV_CODECS "Enable cv2 and vision operators that require o
 option(OCOS_ENABLE_CV2 "Enable the operators in `operators/cv2`" OFF)
 option(OCOS_ENABLE_VISION "Enable the operators in `operators/vision`" ON)
 option(OCOS_ENABLE_AUDIO "Enable the operators for audio processing" ON)
-option(OCOS_ENABLE_G2P "Enable native grapheme-to-phoneme preprocessing" ON)
+option(OCOS_ENABLE_G2P "Enable native grapheme-to-phoneme preprocessing" OFF)
 
 option(OCOS_ENABLE_STATIC_LIB "Enable generating static library" OFF) # only for WebAssembly
 option(OCOS_ENABLE_SELECTED_OPLIST "Enable including the selected_ops tool file" OFF)
@@ -500,7 +500,6 @@ if(OCOS_ENABLE_G2P)
   include(pcre2)
   include(utf8proc)
   set(g2p_TARGET_SRC
-    operators/tokenizer/g2p_transformer/espeak_fallback.cc
     operators/tokenizer/g2p_transformer/frontend.cc
     operators/tokenizer/g2p_transformer/g2p_transformer_english.cc
     operators/tokenizer/g2p_transformer/g2p_utils.cc
@@ -516,8 +515,10 @@ if(OCOS_ENABLE_G2P)
   set_property(SOURCE ${g2p_TARGET_SRC} APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
 endif()
 
-message(STATUS "Fetch json")
-include(json)
+if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_G2P)
+  message(STATUS "Fetch json")
+  include(json)
+endif()
 
 if(_HAS_TOKENIZER)
   message(STATUS "Tokenizer needed.")
@@ -536,9 +537,6 @@ endif()
 # to ensure the libraries get built.
 add_library(noexcep_operators STATIC ${TARGET_SRC_NOEXCEPTION})
 add_library(ocos_operators STATIC ${TARGET_SRC})
-if(OCOS_ENABLE_G2P)
-  target_include_directories(ocos_operators PRIVATE "${PROJECT_SOURCE_DIR}/shared/api")
-endif()
 # TODO: need to address the SDL warnings happens on custom operator code.
 # if (HAS_SDL)
 #   target_compile_options(ocos_operators PRIVATE "/sdl")
@@ -683,7 +681,7 @@ endif()
 
 if(OCOS_ENABLE_G2P)
   target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
-  list(APPEND ocos_libraries pcre2-8-static utf8proc ${CMAKE_DL_LIBS})
+  list(APPEND ocos_libraries pcre2-8-static utf8proc)
 endif()
 
 if(OCOS_ENABLE_TRIE_TOKENIZER)
@@ -711,7 +709,9 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND ocos_libraries bingfirtinydll_static)
 endif()
 
-target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
+if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_G2P)
+  target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
+endif()
 
 # If building a shared library we can't throw an internal exception type across the library boundary as the type
 # will be unknown. Set a compile definition so the code can adjust to the build type.

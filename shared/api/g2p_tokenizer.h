@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <string>
 #include <string_view>
 
 #include "ext_status.h"
@@ -17,15 +16,6 @@ class Tensor;
 }
 
 namespace ort_extensions {
-
-struct G2PTokenizerOptions {
-  bool preprocess = true;
-  std::string version;
-  std::string unknown = "\xE2\x9D\x93";
-  bool fallback = true;
-  // Trusted absolute path supplied by the caller, never read from model resources.
-  std::filesystem::path espeak_library;
-};
 
 class G2PPreparedInput {
  public:
@@ -42,7 +32,7 @@ class G2PPreparedInput {
   std::unique_ptr<Impl> impl_;
 };
 
-// Linguistic preparation and pronunciation only; the host runs POS inference.
+// Kokoro text preprocessing: PreparePOSFeatures -> host-run POS model -> Compute.
 class G2PTokenizer {
  public:
   G2PTokenizer();
@@ -52,13 +42,16 @@ class G2PTokenizer {
   G2PTokenizer(const G2PTokenizer&) = delete;
   G2PTokenizer& operator=(const G2PTokenizer&) = delete;
 
+  // locale is en-US or en-GB (case-insensitive); model_config is the Kokoro checkpoint's config.json.
+  // A failed Init keeps the previous initialization.
   OrtxStatus Init(std::string_view locale, const std::filesystem::path& g2p_resources,
-                  const std::filesystem::path& model_config, G2PTokenizerOptions options = {});
+                  const std::filesystem::path& model_config);
 
-  // Feature and ID outputs require unallocated CPU storage with live allocators.
+  // Outputs must be unallocated CPU tensors with live allocators.
+  // pos_features receives int64[N, 6, 4] for the POS model.
   OrtxStatus PreparePOSFeatures(std::string_view text, G2PPreparedInput& prepared,
                                 Ort::Custom::Tensor<int64_t>& pos_features) const;
-  // Scores must be CPU-readable float32[N, 50] from the matching POS model.
+  // pos_scores is the CPU-readable float32[N, 50] model output; input_ids receives int64[1, M + 2].
   OrtxStatus Compute(const G2PPreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores,
                      Ort::Custom::Tensor<int64_t>& input_ids) const;
 
@@ -67,8 +60,5 @@ class G2PTokenizer {
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };
-
-// Call during runtime shutdown, not from a DLL detach handler. Destroy tokenizers first.
-void ShutdownG2P();
 
 }  // namespace ort_extensions

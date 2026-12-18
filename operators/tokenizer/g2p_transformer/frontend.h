@@ -6,7 +6,11 @@
 #include <array>
 
 #include "g2p_utils.h"
-#include "g2p_tokenizer.h"
+
+namespace Ort::Custom {
+template <typename T>
+class Tensor;
+}
 
 namespace ort_extensions::english_g2p {
 

@@ -5,12 +5,9 @@
 #include "g2p_transformer_english.h"
 #include "frontend.h"
 #include "pronunciation.h"
-#include "espeak_fallback.h"
 #include "op_def_struct.h"
 
 #include <map>
-#include <ios>
-#include <new>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -31,19 +28,19 @@ std::filesystem::path CheckedDirectory(const std::filesystem::path& directory) {
   return directory;
 }
 
+// With join_phonemes, unresolved parts contribute nothing, matching Kokoro's unk=''.
 Token Merge(const std::vector<Token>& tokens, size_t first, size_t last, const Unicode& unicode,
-            const std::optional<Text>& unknown = {}) {
+            bool join_phonemes = false) {
   if (first >= last) throw std::logic_error("English G2P: empty token merge");
   Token merged;
   merged.is_head = tokens[first].is_head;
   merged.prespace = tokens[first].prespace;
   merged.whitespace = tokens[last - 1].whitespace;
-  if (unknown) merged.phonemes = Text{};
+  if (join_phonemes) merged.phonemes = Text{};
   std::set<double> stresses;
   std::set<Text> currencies;
   std::set<char32_t> flags;
   size_t largest = 0;
-  bool unrated = false;
   for (size_t i = first; i < last; ++i) {
     const auto& token = tokens[i];
     merged.text += token.text;
@@ -57,18 +54,13 @@ Token Merge(const std::vector<Token>& tokens, size_t first, size_t last, const U
     if (token.stress) stresses.insert(*token.stress);
     if (token.currency) currencies.insert(*token.currency);
     flags.insert(token.num_flags.begin(), token.num_flags.end());
-    if (!token.source_rating)
-      unrated = true;
-    else if (!merged.source_rating || *token.source_rating < *merged.source_rating)
-      merged.source_rating = token.source_rating;
-    if (unknown) {
-      if (token.prespace && !merged.phonemes->empty() && !unicode.Space(merged.phonemes->back()) && token.phonemes &&
+    if (join_phonemes && token.phonemes) {
+      if (token.prespace && !merged.phonemes->empty() && !unicode.Space(merged.phonemes->back()) &&
           !token.phonemes->empty())
         *merged.phonemes += U' ';
-      *merged.phonemes += token.phonemes.value_or(*unknown);
+      *merged.phonemes += *token.phonemes;
     }
   }
-  if (unrated) merged.source_rating.reset();
   if (stresses.size() == 1) merged.stress = *stresses.begin();
   if (!currencies.empty()) merged.currency = *currencies.rbegin();
   merged.num_flags.assign(flags.begin(), flags.end());
@@ -105,10 +97,8 @@ void Resolve(std::vector<Token>& group, const Unicode& unicode) {
     if (!token.phonemes) {
       if (i + 1 == group.size() && token.text.size() == 1 && G2PUtils::Has(NonQuotePunctuation, token.text[0])) {
         token.phonemes = token.text;
-        token.source_rating = 3;
       } else if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); })) {
         token.phonemes = U"";
-        token.source_rating = 3;
       }
     } else if (i)
       token.prespace = prespace;
@@ -137,48 +127,23 @@ void Resolve(std::vector<Token>& group, const Unicode& unicode) {
   }
 }
 
-std::optional<std::string> OptionalText(const std::optional<Text>& value) {
-  return value ? std::optional<std::string>(G2PUtils::ToUtf8(*value)) : std::nullopt;
-}
-EnglishG2PToken OutputToken(const Token& token) {
-  EnglishG2PToken result;
-  result.text = G2PUtils::ToUtf8(token.text);
-  result.tag = G2PUtils::ToUtf8(token.tag);
-  result.whitespace = G2PUtils::ToUtf8(token.whitespace);
-  result.phonemes = OptionalText(token.phonemes);
-  result.metadata = EnglishG2PMetadata{token.is_head,
-                                       OptionalText(token.alias),
-                                       token.stress,
-                                       OptionalText(token.currency),
-                                       G2PUtils::ToUtf8(token.num_flags),
-                                       token.prespace,
-                                       token.source_rating};
-  result.rating = token.rating;
-  return result;
-}
-
 }  // namespace
 
 struct G2PTransformerEnglish::Input final : G2PTransformer::PreparedInput {
-  explicit Input(const std::shared_ptr<const Impl>& state);
   std::vector<Text> words;
   std::map<size_t, Feature> annotations;
   std::vector<LexicalToken> lexical;
 };
 
-struct G2PTransformerEnglish::Impl : Initialization {
-  Impl(const std::filesystem::path& directory, G2PTokenizerOptions settings, bool british)
-      : options(std::move(settings)),
-        unknown(G2PUtils::FromUtf8(options.unknown)),
-        unicode(G2PUtils::LoadJson(CheckedDirectory(directory) / "unicode.json")),
+struct G2PTransformerEnglish::Impl {
+  Impl(const std::filesystem::path& directory, bool british)
+      : unicode(G2PUtils::LoadJson(CheckedDirectory(directory) / "unicode.json")),
         frontend(directory, unicode),
         pronouncer(directory, unicode, british),
         subtokens(
             G2PUtils::ToUtf8(U"^['\u2018\u2019]+|\\p{Lu}(?=\\p{Lu}\\p{Ll})|(?:^-)?(?:\\d?[,.]?\\d)+|[-_]+|"
                              U"['\u2018\u2019]{2,}|\\p{L}*?(?:['\u2018\u2019]\\p{L})*?\\p{Ll}(?=\\p{Lu})|"
-                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {
-    if (options.fallback) fallback.emplace(directory, options.espeak_library, british, options.version, unicode);
-  }
+                             U"\\p{L}+(?:['\u2018\u2019]\\p{L})*|[^-_\\p{L}'\u2018\u2019\\d]|['\u2018\u2019]+$")) {}
 
   Text Preprocess(View input, std::vector<Text>& words, std::map<size_t, Feature>& features) const {
     const auto bytes = G2PUtils::ToUtf8(unicode.Trim(input, false));
@@ -275,7 +240,6 @@ struct G2PTransformerEnglish::Impl : Initialization {
             token.is_head = ordinal == 0;
             const auto start = value.find_first_not_of(U'/');
             token.phonemes = ordinal == 0 && start != Text::npos ? value.substr(start) : U"";
-            token.source_rating = 5;
           } else {
             const auto start = value.find_first_not_of(U'#');
             token.num_flags = start == Text::npos ? U"" : value.substr(start);
@@ -319,10 +283,8 @@ struct G2PTransformerEnglish::Impl : Initialization {
         } else if (token.tag == U"$" && (token.text == U"$" || token.text == U"\u00a3" || token.text == U"\u20ac")) {
           currency = token.text;
           token.phonemes = U"";
-          token.source_rating = 4;
         } else if (token.tag == U":" && (token.text == U"-" || token.text == U"\u2013")) {
           token.phonemes = U"\u2014";
-          token.source_rating = 3;
         } else if (punctuation_tags.count(token.tag) && !std::all_of(token.text.begin(), token.text.end(), [&](auto c) {
                      const auto lower = unicode.Lower(Text(1, c));
                      return lower.size() == 1 && lower[0] >= U'a' && lower[0] <= U'z';
@@ -332,7 +294,6 @@ struct G2PTransformerEnglish::Impl : Initialization {
           if (found == punctuation_phones.end())
             for (auto c : token.text)
               if (G2PUtils::Has(Punctuation, c)) *token.phonemes += c;
-          token.source_rating = 4;
         } else if (currency) {
           if (token.tag != U"CD")
             currency.reset();
@@ -361,20 +322,11 @@ struct G2PTransformerEnglish::Impl : Initialization {
     auto& tokens = group.tokens;
     if (!group.compound) {
       auto& token = tokens.front();
-      if (!token.phonemes) {
-        const auto result = pronouncer(token, context);
-        token.phonemes = result.phonemes;
-        token.rating = result.rating;
-      }
-      if (!token.phonemes && fallback) {
-        token.phonemes = fallback->Pronounce(token.text);
-        token.rating = 2;
-      }
+      if (!token.phonemes) token.phonemes = pronouncer(token, context).phonemes;
       context = Advance(context, token.phonemes, token);
       return;
     }
     size_t left = 0, right = tokens.size();
-    bool use_fallback = false;
     while (left < right) {
       std::optional<Token> merged;
       Pronunciation pronunciation;
@@ -387,11 +339,7 @@ struct G2PTransformerEnglish::Impl : Initialization {
       }
       if (pronunciation.phonemes) {
         tokens[left].phonemes = pronunciation.phonemes;
-        tokens[left].source_rating = pronunciation.rating;
-        for (size_t i = left + 1; i < right; ++i) {
-          tokens[i].phonemes = U"";
-          tokens[i].rating = pronunciation.rating;
-        }
+        for (size_t i = left + 1; i < right; ++i) tokens[i].phonemes = U"";
         context = Advance(context, pronunciation.phonemes, *merged);
         right = left;
         left = 0;
@@ -399,37 +347,24 @@ struct G2PTransformerEnglish::Impl : Initialization {
         ++left;
       else {
         auto& token = tokens[--right];
-        if (!token.phonemes) {
-          if (std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); })) {
-            token.phonemes = U"";
-            token.source_rating = 3;
-          } else if (fallback) {
-            use_fallback = true;
-            break;
-          }
-        }
+        if (!token.phonemes &&
+            std::all_of(token.text.begin(), token.text.end(), [](auto c) { return G2PUtils::Has(Junk, c); }))
+          token.phonemes = U"";
         left = 0;
       }
     }
-    if (use_fallback) {
-      tokens[0].phonemes = fallback->Pronounce(Merge(tokens, 0, tokens.size(), unicode).text);
-      tokens[0].source_rating = 2;
-      for (size_t i = 1; i < tokens.size(); ++i) {
-        tokens[i].phonemes = U"";
-        tokens[i].source_rating = 2;
-      }
-    } else
-      Resolve(tokens, unicode);
+    Resolve(tokens, unicode);
   }
 
-  void PreparePOSFeatures(std::string_view input, Input& prepared) const {
-    auto text = G2PUtils::FromUtf8(input);
-    if (options.preprocess) text = Preprocess(text, prepared.words, prepared.annotations);
+  std::unique_ptr<Input> PreparePOSFeatures(std::string_view input) const {
+    auto prepared = std::make_unique<Input>();
+    auto text = Preprocess(G2PUtils::FromUtf8(input), prepared->words, prepared->annotations);
     if (text.size() > 1000000) throw std::out_of_range("English G2P: exceeds spaCy's 1000000-character limit");
-    prepared.lexical = frontend.PreparePOSFeatures(text);
+    prepared->lexical = frontend.PreparePOSFeatures(text);
+    return prepared;
   }
 
-  EnglishG2PResult Run(const Input& input, const ortc::Tensor<float>& pos_scores) const {
+  std::string Run(const Input& input, const ortc::Tensor<float>& pos_scores) const {
     auto lexical_tokens = input.lexical;
     frontend.ApplyTags(lexical_tokens, pos_scores);
     std::vector<Token> tokens;
@@ -445,103 +380,51 @@ struct G2PTransformerEnglish::Impl : Initialization {
     for (auto& token : tokens) {
       if (!folded.empty() && !token.is_head) {
         std::vector<Token> pair{std::move(folded.back()), std::move(token)};
-        folded.back() = Merge(pair, 0, 2, unicode, unknown);
+        folded.back() = Merge(pair, 0, 2, unicode, true);
       } else
         folded.push_back(std::move(token));
     }
     auto groups = Retokenize(folded);
     Context context;
     for (auto group = groups.rbegin(); group != groups.rend(); ++group) PronounceGroup(*group, context);
-    EnglishG2PResult result;
+    // Kokoro's tokens_to_ps: unset phonemes are empty, whitespace becomes one space, and the result is stripped.
+    Text phonemes;
     for (const auto& group : groups) {
-      auto token = group.compound ? Merge(group.tokens, 0, group.tokens.size(), unicode, unknown) : group.tokens[0];
-      if (token.phonemes && options.version != "2.0") {
-        token.phonemes = G2PUtils::Replace(G2PUtils::Replace(*token.phonemes, U"\u027e", U"T"), U"\u0294", U"t");
-      }
-      result.phonemes += G2PUtils::ToUtf8(token.phonemes.value_or(unknown) + token.whitespace);
-      result.tokens.push_back(OutputToken(token));
+      const auto token = group.compound ? Merge(group.tokens, 0, group.tokens.size(), unicode, true) : group.tokens[0];
+      // Misaki's default (non-2.0) version writes the flap and glottal stop as T and t.
+      if (token.phonemes)
+        phonemes += G2PUtils::Replace(G2PUtils::Replace(*token.phonemes, U"\u027e", U"T"), U"\u0294", U"t");
+      if (!token.whitespace.empty()) phonemes += U' ';
     }
-    return result;
+    return G2PUtils::ToUtf8(unicode.Trim(phonemes));
   }
 
-  G2PTokenizerOptions options;
-  const Text unknown;
   Unicode unicode;
   Frontend frontend;
   Pronouncer pronouncer;
-  std::optional<EspeakFallback> fallback;
   Regex links{R"(\[([^\]]+)\]\(([^\)]*)\))"};
   Regex subtokens;
 };
 
-G2PTransformerEnglish::Input::Input(const std::shared_ptr<const Impl>& state) : PreparedInput(state) {}
+G2PTransformerEnglish::G2PTransformerEnglish(const std::filesystem::path& resources, bool british)
+    : impl_(std::make_unique<Impl>(resources, british)) {}
 
-G2PTransformerEnglish::G2PTransformerEnglish() = default;
 G2PTransformerEnglish::~G2PTransformerEnglish() = default;
-G2PTransformerEnglish::G2PTransformerEnglish(G2PTransformerEnglish&&) noexcept = default;
-G2PTransformerEnglish& G2PTransformerEnglish::operator=(G2PTransformerEnglish&&) noexcept = default;
-OrtxStatus G2PTransformerEnglish::Init(std::string_view locale, const std::filesystem::path& directory,
-                                       G2PTokenizerOptions options) {
-  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    auto tag = std::string(locale);
-    for (auto& ch : tag) {
-      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
-    }
-    if (tag != "en-us" && tag != "en-gb")
-      return {kOrtxErrorNotImplemented, "G2P tokenizer: supported locales are en-US and en-GB"};
-    auto implementation = std::make_shared<Impl>(directory, std::move(options), tag == "en-gb");
-    impl_ = std::move(implementation);
-    return {};
-  });
+
+std::unique_ptr<G2PTransformer::PreparedInput> G2PTransformerEnglish::PreparePOSFeatures(
+    std::string_view text, ortc::Tensor<int64_t>& pos_features) const {
+  auto input = impl_->PreparePOSFeatures(text);
+  const auto features = impl_->frontend.Features(input->lexical);
+  auto* data = pos_features.Allocate({static_cast<int64_t>(input->lexical.size()), 6, 4});
+  if (!features.empty()) {
+    if (!data) throw std::bad_alloc();
+    std::copy(features.begin(), features.end(), data);
+  }
+  return input;
 }
 
-OrtxStatus G2PTransformerEnglish::PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
-                                                     ortc::Tensor<int64_t>& pos_features) const {
-  prepared.reset();
-  if (pos_features) return {kOrtxErrorInvalidArgument, "English G2P: feature output must be unallocated"};
-  if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before PreparePOSFeatures"};
-  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    auto input = std::make_unique<Input>(impl_);
-    impl_->PreparePOSFeatures(text, *input);
-    const auto features = impl_->frontend.Features(input->lexical);
-    auto* data = pos_features.Allocate({static_cast<int64_t>(input->lexical.size()), 6, 4});
-    if (!features.empty()) {
-      if (!data) return {kOrtxErrorOutOfMemory, "English G2P: feature tensor allocation failed"};
-      std::copy(features.begin(), features.end(), data);
-    }
-    prepared = std::move(input);
-    return {};
-  });
-}
-
-OrtxStatus G2PTransformerEnglish::Transform(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores,
-                                            EnglishG2PResult& result) const {
-  result = {};
-  if (!impl_) return {kOrtxErrorInvalidArgument, "English G2P: Init must succeed before Compute"};
-  if (prepared.initialization.get() != impl_.get())
-    return {kOrtxErrorInvalidArgument, "English G2P: prepared input belongs to a different initialization"};
-  const auto& input = static_cast<const Input&>(prepared);
-  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    result = impl_->Run(input, pos_scores);
-    return {};
-  });
-}
-
-OrtxStatus G2PTransformerEnglish::Compute(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores,
-                                          std::string& phonemes) const {
-  phonemes.clear();
-  return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    EnglishG2PResult result;
-    auto status = Transform(prepared, pos_scores, result);
-    if (!status.IsOk()) return status;
-    Text assembled;
-    for (const auto& token : result.tokens) {
-      if (token.phonemes) assembled += G2PUtils::FromUtf8(*token.phonemes);
-      if (!token.whitespace.empty()) assembled += U' ';
-    }
-    phonemes = G2PUtils::ToUtf8(impl_->unicode.Trim(assembled));
-    return {};
-  });
+std::string G2PTransformerEnglish::Compute(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores) const {
+  return impl_->Run(static_cast<const Input&>(prepared), pos_scores);
 }
 
 }  // namespace ort_extensions
