@@ -2927,6 +2927,15 @@ TEST(OrtxTokenizerTest, MinjaStringReplaceRejectsInvalidArguments) {
               std::string::npos)
         << template_str;
   }
+
+  // The count has to be an integer: a float is rejected rather than truncated to one.
+  const char* counts[] = {"{{ 'a-b-c'.replace('-', '+', 1.5) }}", "{{ 'a-b-c'.replace('-', '+', 2.0) }}",
+                          "{{ 'a-b-c'.replace('-', '+', '1') }}", "{{ 'a-b-c'.replace('-', '+', none) }}"};
+  for (const char* template_str : counts) {
+    EXPECT_NE(RenderMinjaError(tokenizer.get(), template_str).find("replace count must be an integer"),
+              std::string::npos)
+        << template_str;
+  }
 }
 
 TEST(OrtxTokenizerTest, MinjaUndefinedObjectKeysSurviveEnumeration) {

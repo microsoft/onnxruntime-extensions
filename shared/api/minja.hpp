@@ -2316,7 +2316,14 @@ namespace minja
           vargs.expectArgs("replace method", {2, 3}, {0, 0});
           auto before = vargs.args[0].get<std::string>();
           auto after = vargs.args[1].get<std::string>();
-          auto count = vargs.args.size() == 3 ? vargs.args[2].get<int64_t>() : int64_t{-1};
+          auto count = int64_t{-1};
+          if (vargs.args.size() == 3)
+          {
+            // get<int64_t>() would silently truncate a float, which Python rejects.
+            if (!vargs.args[2].is_number_integer())
+              throw std::runtime_error("replace count must be an integer: " + vargs.args[2].dump());
+            count = vargs.args[2].get<int64_t>();
+          }
           return Value(replace(str, before, after, count));
         }
         else if (method->get_name() == "join")
