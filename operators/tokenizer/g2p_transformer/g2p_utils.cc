@@ -4,11 +4,8 @@
 #include "g2p_utils.h"
 
 #include <array>
-#include <cmath>
 #include <cstdlib>
 #include <fstream>
-#include <locale>
-#include <sstream>
 #include <stdexcept>
 #include <utf8proc.h>
 
@@ -74,18 +71,6 @@ std::vector<Text> G2PUtils::Split(View value, char32_t separator) {
       result.emplace_back(value.substr(start, i - start));
       start = i + 1;
     }
-  }
-  return result;
-}
-double G2PUtils::ParseNumber(View value) {
-  // Floating-point std::from_chars is missing from Apple and Android libc++; use the classic locale instead.
-  const auto bytes = ToUtf8(value);
-  std::istringstream input(bytes);
-  input.imbue(std::locale::classic());
-  double result = 0;
-  input >> result;
-  if (input.fail() || input.peek() != std::char_traits<char>::eof() || !std::isfinite(result)) {
-    throw std::invalid_argument("English G2P: invalid number " + bytes);
   }
   return result;
 }

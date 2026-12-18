@@ -7,6 +7,7 @@
 #include "pronunciation.h"
 #include "op_def_struct.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -26,6 +27,16 @@ std::filesystem::path CheckedDirectory(const std::filesystem::path& directory) {
     throw std::invalid_argument("English G2P: incompatible resource manifest");
   }
   return directory;
+}
+
+// An integer or +/-0.5 stress annotation. Only comparisons with -1..1 matter, so large integers saturate.
+double AnnotationStress(View value) {
+  const double sign = value.front() == U'-' ? -1 : 1;
+  if (G2PUtils::Has(U"+-", value.front())) value.remove_prefix(1);
+  if (value == U"0.5") return sign * 0.5;
+  double magnitude = 0;
+  for (auto c : value) magnitude = std::min(magnitude * 10 + static_cast<double>(c - U'0'), 10.0);
+  return sign * magnitude;
 }
 
 // With join_phonemes, unresolved parts contribute nothing, matching Kokoro's unk=''.
@@ -156,13 +167,9 @@ struct G2PTransformerEnglish::Impl {
       words.insert(words.end(), preceding.begin(), preceding.end());
       const auto label = G2PUtils::FromUtf8(match.groups.at(1));
       auto feature = G2PUtils::FromUtf8(match.groups.at(2));
-      auto numeric_feature = View(feature);
-      // Python's ^[0-9]+$ also accepts one final newline.
-      if (!numeric_feature.empty() && numeric_feature.back() == U'\n') numeric_feature.remove_suffix(1);
-      const auto digits =
-          numeric_feature.substr(!numeric_feature.empty() && G2PUtils::Has(U"+-", numeric_feature[0]) ? 1 : 0);
-      if (G2PUtils::AsciiDigits(digits) || feature == U"0.5" || feature == U"+0.5" || feature == U"-0.5") {
-        features[words.size()] = G2PUtils::ParseNumber(numeric_feature);
+      const auto unsigned_feature = View(feature).substr(!feature.empty() && G2PUtils::Has(U"+-", feature[0]) ? 1 : 0);
+      if (G2PUtils::AsciiDigits(unsigned_feature) || unsigned_feature == U"0.5") {
+        features[words.size()] = AnnotationStress(feature);
       } else if (feature.size() > 1 && ((feature.front() == U'/' && feature.back() == U'/') ||
                                         (feature.front() == U'#' && feature.back() == U'#'))) {
         while (feature.size() > 1 && feature.back() == feature.front()) feature.pop_back();
@@ -222,24 +229,21 @@ struct G2PTransformerEnglish::Impl {
       else
         throw std::invalid_argument("English G2P: annotation characters do not align");
     }
-    // Upstream indexes the flattened y2x alignment, not its token-row indices.
-    std::vector<size_t> flattened;
-    for (const auto& row : alignments) flattened.insert(flattened.end(), row.begin(), row.end());
+    // An annotation applies to every token aligned with its word; the first becomes the head.
     for (const auto& [key, feature] : features) {
-      size_t matched = 0;
-      for (size_t i = 0; i < flattened.size(); ++i) {
-        if (flattened[i] != key) continue;
-        const auto ordinal = matched++;
-        if (i >= tokens.size()) continue;
+      size_t ordinal = 0;
+      for (size_t i = 0; i < tokens.size(); ++i) {
+        if (!alignments[i].count(key)) continue;
+        const bool head = ordinal++ == 0;
         auto& token = tokens[i];
         if (const auto* stress = std::get_if<double>(&feature))
           token.stress = *stress;
         else {
           const auto& value = std::get<Text>(feature);
           if (value.front() == U'/') {
-            token.is_head = ordinal == 0;
+            token.is_head = head;
             const auto start = value.find_first_not_of(U'/');
-            token.phonemes = ordinal == 0 && start != Text::npos ? value.substr(start) : U"";
+            token.phonemes = head && start != Text::npos ? value.substr(start) : U"";
           } else {
             const auto start = value.find_first_not_of(U'#');
             token.num_flags = start == Text::npos ? U"" : value.substr(start);

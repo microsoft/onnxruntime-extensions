@@ -40,7 +40,6 @@ class G2PUtils {
   static bool AsciiDigits(View value);
   static Text Replace(Text value, View before, View after);
   static std::vector<Text> Split(View value, char32_t separator);
-  static double ParseNumber(View value);
 
   template <typename Function>
   static OrtxStatus WithStatus(Function&& function) {
