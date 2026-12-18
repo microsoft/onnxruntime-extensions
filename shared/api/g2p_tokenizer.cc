@@ -61,7 +61,7 @@ OrtxStatus G2PTokenizer::PreparePOSFeatures(std::string_view text, G2PPreparedIn
   if (pos_features) return {kOrtxErrorInvalidArgument, "G2P tokenizer: feature output must be unallocated"};
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     auto input = std::make_unique<G2PPreparedInput::Impl>();
-    input->input = impl_->transformer->PreparePOSFeatures(text, pos_features);
+    input->input = impl_->transformer->PreparePOSFeatures(text, impl_->vocab_lookup.MaxPhonemeIds(), pos_features);
     input->owner = impl_;
     prepared.impl_ = std::move(input);
     return {};
