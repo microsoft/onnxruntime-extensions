@@ -48,7 +48,8 @@ class G2PTokenizer {
                   const std::filesystem::path& model_config);
 
   // Outputs must be unallocated CPU tensors with live allocators.
-  // pos_features receives int64[N, 6, 4] for the POS model.
+  // pos_features receives int64[N, 6, 4] for the POS model. Text whose tokens cannot fit the model's context is
+  // rejected with kOrtxErrorOutOfRange here, before the POS model runs.
   OrtxStatus PreparePOSFeatures(std::string_view text, G2PPreparedInput& prepared,
                                 Ort::Custom::Tensor<int64_t>& pos_features) const;
   // pos_scores is the CPU-readable float32[N, 50] model output; input_ids receives int64[1, M + 2].
