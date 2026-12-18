@@ -41,19 +41,31 @@ class G2PVocabLookupTest : public testing::Test {
 
 TEST(G2PRegex, SearchesOnlyValidatedUtf8AtCharacterBoundaries) {
   // Searches skip PCRE2's own UTF-8 check, so invalid text and mid-character cuts must be rejected first.
-  for (const std::string invalid : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "a\xe2\x82"}) {
+  for (const std::string invalid : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "a\xe2\x82", "\x80"}) {
     EXPECT_THROW(g2p::Utf8Text{invalid}, std::invalid_argument);
   }
-  const std::string text = "caf\xc3\xa9!";
+  // Every cut of 1- to 4-byte characters: a sub-view exists exactly when both ends are character starts, and then
+  // PCRE2's validator accepts it on its own. Searches accept exactly the character-start offsets.
+  const std::string text = "a\xc3\xa9\xe4\xb8\xad\xf0\x9f\x98\x80!";
+  const std::vector<bool> starts{true, true, false, true, false, false, true, false, false, false, true, true};
   const g2p::Utf8Text checked(text);
-  EXPECT_THROW(checked.Substr(4), std::out_of_range);
-  EXPECT_THROW(checked.Substr(0, 4), std::out_of_range);
-  EXPECT_EQ(checked.Substr(3, 2).View(), "\xc3\xa9");
-  const g2p::Regex suffix("!$");
-  EXPECT_THROW(suffix.Find(checked, 4), std::out_of_range);
-  const auto match = suffix.Find(checked.Substr(3));
-  ASSERT_TRUE(match);
-  EXPECT_EQ(match->begin, 2u);
+  const g2p::Regex any(".");
+  for (size_t begin = 0; begin <= text.size(); ++begin) {
+    EXPECT_EQ(checked.IsBoundary(begin), starts[begin]) << begin;
+    if (starts[begin]) {
+      EXPECT_NO_THROW((void)any.Find(checked, begin)) << begin;
+    } else {
+      EXPECT_THROW((void)any.Find(checked, begin), std::out_of_range) << begin;
+    }
+    for (size_t end = begin; end <= text.size(); ++end) {
+      if (starts[begin] && starts[end]) {
+        const auto part = checked.Substr(begin, end - begin);
+        EXPECT_NO_THROW(g2p::Utf8Text{part.View()}) << begin << ".." << end;
+      } else {
+        EXPECT_THROW((void)checked.Substr(begin, end - begin), std::out_of_range) << begin << ".." << end;
+      }
+    }
+  }
 }
 
 TEST(G2PTokenizer, UninitializedComputeReportsErrorWithoutAllocatingOutput) {

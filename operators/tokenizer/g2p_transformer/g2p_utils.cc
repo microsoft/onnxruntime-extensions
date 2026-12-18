@@ -187,6 +187,29 @@ auto AllocateMatchData(pcre2_code* code) {
 
 bool IsContinuation(char byte) { return (static_cast<uint8_t>(byte) & 0xc0) == 0x80; }
 
+// Runs PCRE2's own validator over all of value: a search from offset 0 without PCRE2_NO_UTF_CHECK validates the
+// whole subject first. Utf8Text therefore accepts exactly the text PCRE2 accepts.
+void ValidateUtf8(std::string_view value) {
+  static const std::unique_ptr<pcre2_code, decltype(&pcre2_code_free)> empty(
+      [] {
+        int error = 0;
+        PCRE2_SIZE offset = 0;
+        return pcre2_compile(reinterpret_cast<PCRE2_SPTR>(""), 0, PCRE2_UTF, &error, &offset, nullptr);
+      }(),
+      &pcre2_code_free);
+  if (!empty) throw std::bad_alloc{};
+  auto data = AllocateMatchData(empty.get());
+  const auto result =
+      pcre2_match(empty.get(), reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), 0, 0, data.get(), nullptr);
+  if (result < 0 && result != PCRE2_ERROR_NOMATCH) {
+    std::array<uint8_t, 256> message{};
+    pcre2_get_error_message(result, message.data(), message.size());
+    throw std::invalid_argument(std::string("G2P: invalid UTF-8 at byte ") +
+                                std::to_string(pcre2_get_startchar(data.get())) + ": " +
+                                reinterpret_cast<const char*>(message.data()));
+  }
+}
+
 // The subject is valid UTF-8 cut at character boundaries (Utf8Text), so PCRE2 need not validate it again.
 std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, const Utf8Text& subject, size_t offset) {
   if (!subject.IsBoundary(offset)) throw std::out_of_range("G2P: regex offset is not a UTF-8 character boundary");
@@ -208,10 +231,7 @@ std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, const 
 
 }  // namespace
 
-Utf8Text::Utf8Text(std::string_view value) : value_(value) {
-  // utf8proc_iterate enforces RFC 3629, the same rules as PCRE2: no overlongs, surrogates, or values above U+10FFFF.
-  for (size_t offset = 0; offset < value.size();) G2PUtils::NextCodePoint(value, offset);
-}
+Utf8Text::Utf8Text(std::string_view value) : value_(value) { ValidateUtf8(value); }
 
 bool Utf8Text::IsBoundary(size_t offset) const {
   return offset == value_.size() || (offset < value_.size() && !IsContinuation(value_[offset]));
