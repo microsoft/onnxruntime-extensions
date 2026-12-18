@@ -153,53 +153,51 @@ void Frontend::EmitRule(std::vector<LexicalToken>& tokens, const RuleToken& rule
   Emit(tokens, rule.text, rule.norm ? &*rule.norm : nullptr);
 }
 
-void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string_view span, bool special_cases) const {
+void Frontend::Segment(std::vector<LexicalToken>& tokens, Utf8Text span, bool special_cases) const {
   // Rule keys are short, so skipping longer spans keeps each affix step independent of the span length.
   const auto has_rule = [&](std::string_view value) {
     return special_cases && value.size() <= longest_rule_ && rules_.find(std::string(value)) != rules_.end();
   };
   std::vector<std::string_view> prefixes, suffixes;
-  // The first search validates the span's UTF-8; later spans are sub-views cut at match boundaries.
-  bool checked = false;
-  while (!span.empty() && !has_rule(span)) {
-    const auto prefix = prefix_.Find(span, 0, checked);
-    checked = true;
+  while (!span.empty() && !has_rule(span.View())) {
+    const auto prefix = prefix_.Find(span);
     const size_t left = prefix && prefix->begin == 0 ? prefix->end : 0;
-    if (left && left < span.size() && has_rule(span.substr(left))) {
-      prefixes.push_back(span.substr(0, left));
-      span.remove_prefix(left);
+    if (left && left < span.size() && has_rule(span.View().substr(left))) {
+      prefixes.push_back(span.View().substr(0, left));
+      span = span.Substr(left);
       break;
     }
-    const auto suffix = FindSuffix(span.substr(left));
+    const auto suffix = FindSuffix(span.Substr(left));
     const size_t right = suffix && suffix->end == span.size() - left ? suffix->end - suffix->begin : 0;
-    if (right && right < span.size() && has_rule(span.substr(0, span.size() - right))) {
-      suffixes.push_back(span.substr(span.size() - right));
-      span.remove_suffix(right);
+    if (right && right < span.size() && has_rule(span.View().substr(0, span.size() - right))) {
+      suffixes.push_back(span.View().substr(span.size() - right));
+      span = span.Substr(0, span.size() - right);
       break;
     }
     if (!left && !right) break;
-    if (left) prefixes.push_back(span.substr(0, left));
-    if (right) suffixes.push_back(span.substr(span.size() - right));
-    span = span.substr(left, span.size() - left - right);
+    if (left) prefixes.push_back(span.View().substr(0, left));
+    if (right) suffixes.push_back(span.View().substr(span.size() - right));
+    span = span.Substr(left, span.size() - left - right);
   }
   for (const auto& prefix : prefixes) Emit(tokens, G2PUtils::FromUtf8(prefix));
   if (!span.empty()) {
-    const auto url = url_.Find(span, 0, checked);
-    const auto rule = special_cases ? rules_.find(std::string(span)) : rules_.end();
+    const auto bytes = span.View();
+    const auto url = url_.Find(span);
+    const auto rule = special_cases ? rules_.find(std::string(bytes)) : rules_.end();
     if (rule != rules_.end()) {
       for (const auto& token : rule->second) EmitRule(tokens, token);
     } else if (url && url->begin == 0) {
-      Emit(tokens, G2PUtils::FromUtf8(span));
+      Emit(tokens, G2PUtils::FromUtf8(bytes));
     } else {
       size_t start = 0;
       for (const auto& match : infix_.All(span)) {
         if (match.begin == 0) continue;
-        if (match.begin > start) Emit(tokens, G2PUtils::FromUtf8(span.substr(start, match.begin - start)));
+        if (match.begin > start) Emit(tokens, G2PUtils::FromUtf8(bytes.substr(start, match.begin - start)));
         if (match.end > match.begin)
-          Emit(tokens, G2PUtils::FromUtf8(span.substr(match.begin, match.end - match.begin)));
+          Emit(tokens, G2PUtils::FromUtf8(bytes.substr(match.begin, match.end - match.begin)));
         start = match.end;
       }
-      if (start < span.size()) Emit(tokens, G2PUtils::FromUtf8(span.substr(start)));
+      if (start < bytes.size()) Emit(tokens, G2PUtils::FromUtf8(bytes.substr(start)));
     }
   }
   for (auto i = suffixes.rbegin(); i != suffixes.rend(); ++i) Emit(tokens, G2PUtils::FromUtf8(*i));
@@ -208,15 +206,15 @@ void Frontend::Segment(std::vector<LexicalToken>& tokens, std::string_view span,
 // Equivalent to suffix_.Find(value) for spaCy's suffix patterns: every alternative matches at most a few code points
 // except `\.\.+$`, which also matches the tail of any longer match. Searching only the tail, and widening the window
 // only while the match reaches its start, keeps runs of punctuation linear instead of rescanning the span per suffix.
-// value must already be UTF-8 checked.
-std::optional<g2p::RegexMatch> Frontend::FindSuffix(std::string_view value) const {
-  size_t start = value.size(), stepped = 0;
+std::optional<g2p::RegexMatch> Frontend::FindSuffix(const Utf8Text& value) const {
+  const auto bytes = value.View();
+  size_t start = bytes.size(), stepped = 0;
   for (size_t window = 16;; window *= 2) {
     for (; start && stepped < window; ++stepped) {
       do --start;
-      while (start && (static_cast<uint8_t>(value[start]) & 0xc0) == 0x80);
+      while (start && (static_cast<uint8_t>(bytes[start]) & 0xc0) == 0x80);
     }
-    auto match = suffix_.Find(value, start, true);
+    auto match = suffix_.Find(value, start);
     if (!match || match->begin != start || !start) return match;
   }
 }
@@ -232,7 +230,10 @@ std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) cons
       tokens.back().whitespace = U" ";
       ++start;
     }
-    if (offset > start) Segment(tokens, G2PUtils::ToUtf8(text.substr(start, offset - start)), special_cases);
+    if (offset > start) {
+      const auto span = G2PUtils::ToUtf8(text.substr(start, offset - start));
+      Segment(tokens, Utf8Text(span), special_cases);
+    }
   }
   return tokens;
 }

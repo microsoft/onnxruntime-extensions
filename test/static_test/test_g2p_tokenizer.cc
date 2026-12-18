@@ -4,6 +4,7 @@
 #include "g2p_tokenizer.h"
 #include "g2p_vocab_lookup.h"
 #include "c_api_utils.hpp"
+#include "tokenizer/g2p_transformer/g2p_utils.h"
 #include "gtest/gtest.h"
 
 #include <chrono>
@@ -37,6 +38,23 @@ class G2PVocabLookupTest : public testing::Test {
   std::filesystem::path config_;
   std::vector<std::filesystem::path> written_;
 };
+
+TEST(G2PRegex, SearchesOnlyValidatedUtf8AtCharacterBoundaries) {
+  // Searches skip PCRE2's own UTF-8 check, so invalid text and mid-character cuts must be rejected first.
+  for (const std::string invalid : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "a\xe2\x82"}) {
+    EXPECT_THROW(g2p::Utf8Text{invalid}, std::invalid_argument);
+  }
+  const std::string text = "caf\xc3\xa9!";
+  const g2p::Utf8Text checked(text);
+  EXPECT_THROW(checked.Substr(4), std::out_of_range);
+  EXPECT_THROW(checked.Substr(0, 4), std::out_of_range);
+  EXPECT_EQ(checked.Substr(3, 2).View(), "\xc3\xa9");
+  const g2p::Regex suffix("!$");
+  EXPECT_THROW(suffix.Find(checked, 4), std::out_of_range);
+  const auto match = suffix.Find(checked.Substr(3));
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->begin, 2u);
+}
 
 TEST(G2PTokenizer, UninitializedComputeReportsErrorWithoutAllocatingOutput) {
   G2PTokenizer tokenizer;
