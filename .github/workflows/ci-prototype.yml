@@ -66,7 +66,7 @@ jobs:
       - name: Build and test C++ against released Linux ORT
         if: runner.os == 'Linux'
         run: |
-          ./build.sh -DOCOS_ENABLE_CTEST=ON -DOCOS_ONNXRUNTIME_VERSION="$ORT_VERSION" \
+          ./build.sh -DOCOS_ENABLE_CTEST=ON -DOCOS_ENABLE_JSON=ON -DOCOS_ONNXRUNTIME_VERSION="$ORT_VERSION" \
             -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
           ctest --test-dir out/Linux/RelWithDebInfo -C RelWithDebInfo --output-on-failure
       - name: Install Python requirements

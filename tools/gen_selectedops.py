@@ -25,6 +25,7 @@ CMAKE_FLAG_TO_OPS = {
         "GPT2Tokenizer",
         "RobertaTokenizer"
     ],
+    "OCOS_ENABLE_JSON": ["DecodeJson"],
     "OCOS_ENABLE_MATH": [
         "SegmentExtraction",
     ],

@@ -205,6 +205,9 @@ extern "C" OrtStatus* ORT_API_CALL RegisterCustomOps(OrtSessionOptions* options,
   AddOrtCustomOpDomainToContainer(domain, ortApi);
 
   static std::vector<FxLoadCustomOpFactory> new_domain_factories = {
+#if defined(ENABLE_JSON) && ORT_API_VERSION >= 16
+      LoadCustomOpClasses_Json,
+#endif
 #if defined(ENABLE_VISION)
       LoadCustomOpClasses_Vision,
 #endif
