@@ -92,7 +92,8 @@ struct DecodeJson {
     }
     try {
       const auto input = Json::parse(std::string_view{reinterpret_cast<const char*>(bytes.Data()),
-                                                     static_cast<size_t>(bytes.NumberOfElement())});
+                                                     static_cast<size_t>(bytes.NumberOfElement())},
+                                     jsoncons::json_options{}.allow_comments(false));
       schema_->validate(input);
       for (size_t i = 0; i < bindings_.size(); ++i) {
         const auto& rule = bindings_[i];

@@ -57,6 +57,7 @@ TEST_F(DecodeJsonTest, ReturnsEmptyVectorsForMissingAndEmptyArrays) {
 
 #if !defined(OCOS_NO_EXCEPTIONS) && !defined(OCOS_PREVENT_EXCEPTION_PROPAGATION)
 TEST_F(DecodeJsonTest, RejectsMalformedJson) {
+  EXPECT_THROW(Run(R"({/*comment*/"title":"x"})"), Ort::Exception);
   EXPECT_THROW(Run(R"({"title":"unfinished")"), Ort::Exception);
 }
 
