@@ -5,7 +5,7 @@
 
 ### DecodeJson
 
-`com.microsoft.extensions`, opset 1, CPU. Build with `-DOCOS_ENABLE_JSON=ON` and ONNX Runtime 1.16 or newer.
+Domain `com.microsoft.extensions`, opset 1. Build with `-DOCOS_ENABLE_JSON=ON` and ONNX Runtime 1.16 or newer.
 
 The single input is a rank-one `uint8` tensor containing a UTF-8 JSON document.
 The `json_schema` string attribute holds the input JSON Schema. The operator validates
