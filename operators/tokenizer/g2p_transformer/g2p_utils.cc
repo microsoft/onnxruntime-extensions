@@ -187,6 +187,23 @@ auto AllocateMatchData(pcre2_code* code) {
 
 bool IsContinuation(char byte) { return (static_cast<uint8_t>(byte) & 0xc0) == 0x80; }
 
+using MatchContext = std::unique_ptr<pcre2_match_context, decltype(&pcre2_match_context_free)>;
+
+// Measured on the English resources, a search needs at most about 3 match steps per searched byte and 1 KiB of
+// heap. These limits leave over 5x headroom, so a pathological pattern from the model package fails instead of
+// running for minutes or allocating gigabytes (PCRE2's defaults are 10,000,000 steps and about 20 GB).
+constexpr uint32_t kHeapLimitKiB = 4096;
+uint32_t StepLimit(size_t searched_bytes) {
+  return static_cast<uint32_t>((std::min<uint64_t>)(10000 + 16 * static_cast<uint64_t>(searched_bytes), UINT32_MAX));
+}
+
+MatchContext CreateMatchContext() {
+  MatchContext context(pcre2_match_context_create(nullptr), &pcre2_match_context_free);
+  if (!context) throw std::bad_alloc{};
+  pcre2_set_heap_limit(context.get(), kHeapLimitKiB);
+  return context;
+}
+
 // Runs PCRE2's own validator over all of value: a search from offset 0 without PCRE2_NO_UTF_CHECK validates the
 // whole subject first. Utf8Text therefore accepts exactly the text PCRE2 accepts.
 void ValidateUtf8(std::string_view value) {
@@ -211,12 +228,18 @@ void ValidateUtf8(std::string_view value) {
 }
 
 // The subject is valid UTF-8 cut at character boundaries (Utf8Text), so PCRE2 need not validate it again.
-std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, const Utf8Text& subject, size_t offset) {
+std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, pcre2_match_context* context,
+                                const Utf8Text& subject, size_t offset) {
   if (!subject.IsBoundary(offset)) throw std::out_of_range("G2P: regex offset is not a UTF-8 character boundary");
   const auto value = subject.View();
+  const auto steps = StepLimit(value.size() - offset);
+  pcre2_set_match_limit(context, steps);
+  pcre2_set_depth_limit(context, steps);
   const auto count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), offset,
-                                 PCRE2_NO_UTF_CHECK, data, nullptr);
+                                 PCRE2_NO_UTF_CHECK, data, context);
   if (count == PCRE2_ERROR_NOMATCH) return {};
+  if (count == PCRE2_ERROR_MATCHLIMIT || count == PCRE2_ERROR_DEPTHLIMIT || count == PCRE2_ERROR_HEAPLIMIT)
+    throw std::out_of_range("G2P: regex search exceeded its resource limit");
   if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
   const auto* positions = pcre2_get_ovector_pointer(data);
   RegexMatch result{positions[0], positions[1], {}};
@@ -274,15 +297,17 @@ Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
 
 std::optional<RegexMatch> Regex::Find(const Utf8Text& value, size_t offset) const {
   auto data = AllocateMatchData(impl_->code.get());
-  return Match(impl_->code.get(), data.get(), value, offset);
+  const auto context = CreateMatchContext();
+  return Match(impl_->code.get(), data.get(), context.get(), value, offset);
 }
 
 std::vector<RegexMatch> Regex::All(const Utf8Text& value) const {
   std::vector<RegexMatch> result;
   auto data = AllocateMatchData(impl_->code.get());
+  const auto context = CreateMatchContext();
   size_t offset = 0;
   while (offset <= value.size()) {
-    auto match = Match(impl_->code.get(), data.get(), value, offset);
+    auto match = Match(impl_->code.get(), data.get(), context.get(), value, offset);
     if (!match) break;
     offset = match->end;
     const bool empty = match->begin == match->end;

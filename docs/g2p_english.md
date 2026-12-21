@@ -90,6 +90,11 @@ labels, and hash settings), `numbers.json`, and the accent's `*.gold.json` and
 pinned spaCy 3.8.5, `en_core_web_sm` 3.8.0, Unicode, and Misaki versions. The
 matching `tagger.onnx` is loaded only by the host.
 
+The tokenizer regexes come from `tokenizer.json`. Each search is limited to
+10,000 + 16 × (searched bytes) match steps and 4 MiB of heap, over 5× what the
+pinned patterns need. A pattern that exceeds either limit fails the request with
+`kOrtxErrorOutOfRange` instead of running for minutes.
+
 ## Components
 
 - `shared/api/g2p_tokenizer.*`: public wrapper and locale selection.
