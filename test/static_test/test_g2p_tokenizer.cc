@@ -68,6 +68,16 @@ TEST(G2PRegex, SearchesOnlyValidatedUtf8AtCharacterBoundaries) {
   }
 }
 
+TEST(G2PRegex, PathologicalSearchesFailInsteadOfRunningUnbounded) {
+  // ^(a|aa)*$ on 25 a's and a b takes about 200,000 backtracking steps: within PCRE2's default 10,000,000-step
+  // limit, but far past the budget for a 26-byte search. A long subject that matches linearly stays within its budget.
+  const g2p::Regex pathological("^(a|aa)*$");
+  const std::string as = std::string(25, 'a') + "b";
+  EXPECT_THROW((void)pathological.Find(g2p::Utf8Text(as)), std::out_of_range);
+  const std::string word(100000, 'a');
+  EXPECT_TRUE(g2p::Regex("\\p{L}+$").Find(g2p::Utf8Text(word)));
+}
+
 TEST(G2PTokenizer, UninitializedComputeReportsErrorWithoutAllocatingOutput) {
   G2PTokenizer tokenizer;
   G2PPreparedInput prepared;
