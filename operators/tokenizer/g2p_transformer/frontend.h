@@ -26,7 +26,7 @@ class Frontend {
   Frontend(const std::filesystem::path& directory, const Unicode& unicode);
   std::vector<LexicalToken> PreparePOSFeatures(View text) const;
   std::vector<int64_t> Features(const std::vector<LexicalToken>& tokens) const;
-  void ApplyTags(std::vector<LexicalToken>& tokens, const Ort::Custom::Tensor<float>& scores) const;
+  OrtxStatus ApplyTags(std::vector<LexicalToken>& tokens, const Ort::Custom::Tensor<float>& scores) const;
 
  private:
   struct RuleToken {

@@ -205,8 +205,9 @@ MatchContext CreateMatchContext() {
 }
 
 // Runs PCRE2's own validator over all of value: a search from offset 0 without PCRE2_NO_UTF_CHECK validates the
-// whole subject first. Utf8Text therefore accepts exactly the text PCRE2 accepts.
-void ValidateUtf8(std::string_view value) {
+// whole subject first. Utf8Text therefore accepts exactly the text PCRE2 accepts. Returns the byte offset of the
+// first invalid sequence, or npos.
+size_t FindInvalidUtf8(std::string_view value) {
   static const std::unique_ptr<pcre2_code, decltype(&pcre2_code_free)> empty(
       [] {
         int error = 0;
@@ -218,13 +219,7 @@ void ValidateUtf8(std::string_view value) {
   auto data = AllocateMatchData(empty.get());
   const auto result =
       pcre2_match(empty.get(), reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), 0, 0, data.get(), nullptr);
-  if (result < 0 && result != PCRE2_ERROR_NOMATCH) {
-    std::array<uint8_t, 256> message{};
-    pcre2_get_error_message(result, message.data(), message.size());
-    throw std::invalid_argument(std::string("G2P: invalid UTF-8 at byte ") +
-                                std::to_string(pcre2_get_startchar(data.get())) + ": " +
-                                reinterpret_cast<const char*>(message.data()));
-  }
+  return result < 0 && result != PCRE2_ERROR_NOMATCH ? pcre2_get_startchar(data.get()) : std::string_view::npos;
 }
 
 // The subject is valid UTF-8 cut at character boundaries (Utf8Text), so PCRE2 need not validate it again.
@@ -254,7 +249,13 @@ std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, pcre2_
 
 }  // namespace
 
-Utf8Text::Utf8Text(std::string_view value) : value_(value) { ValidateUtf8(value); }
+Utf8Text::Utf8Text(std::string_view value) : value_(value) {
+  const auto invalid = FindInvalidUtf8(value);
+  if (invalid != std::string_view::npos)
+    throw std::invalid_argument("G2P: invalid UTF-8 at byte " + std::to_string(invalid));
+}
+
+bool Utf8Text::IsValid(std::string_view value) { return FindInvalidUtf8(value) == std::string_view::npos; }
 
 bool Utf8Text::IsBoundary(size_t offset) const {
   return offset == value_.size() || (offset < value_.size() && !IsContinuation(value_[offset]));

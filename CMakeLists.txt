@@ -267,6 +267,7 @@ if (OCOS_ENABLE_GPT2_TOKENIZER OR
     OCOS_ENABLE_WORDPIECE_TOKENIZER OR
     OCOS_ENABLE_BLINGFIRE OR
     OCOS_ENABLE_SPM_TOKENIZER OR
+    OCOS_ENABLE_G2P OR
     (OCOS_ENABLE_CV2 OR OCOS_ENABLE_OPENCV_CODECS OR OCOS_ENABLE_VISION))
     set(_OCOS_EXCEPTIONS_REQUIRED ON)
 endif()
@@ -505,14 +506,6 @@ if(OCOS_ENABLE_G2P)
     operators/tokenizer/g2p_transformer/g2p_utils.cc
     operators/tokenizer/g2p_transformer/pronunciation.cc)
   list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
-
-  # G2P contains exceptions at its entrypoints; keep the STL ABI consistent.
-  if(MSVC)
-    set(g2p_compile_options /EHsc)
-  else()
-    set(g2p_compile_options -fexceptions -funwind-tables -fasynchronous-unwind-tables)
-  endif()
-  set_property(SOURCE ${g2p_TARGET_SRC} APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
 endif()
 
 if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_G2P)
@@ -743,9 +736,7 @@ target_link_libraries(ocos_operators PRIVATE ${ocos_libraries})
 
 file(GLOB _TARGET_LIB_SRC "shared/lib/*.cc")
 if(OCOS_ENABLE_G2P)
-  set(g2p_api_SRC shared/api/g2p_tokenizer.cc shared/api/g2p_vocab_lookup.cc)
-  list(APPEND _TARGET_LIB_SRC ${g2p_api_SRC})
-  set_property(SOURCE ${g2p_api_SRC} APPEND PROPERTY COMPILE_OPTIONS ${g2p_compile_options})
+  list(APPEND _TARGET_LIB_SRC shared/api/g2p_tokenizer.cc shared/api/g2p_vocab_lookup.cc)
 endif()
 
 if(OCOS_ENABLE_AUDIO)

@@ -361,17 +361,7 @@ struct G2PTransformerEnglish::Impl {
     Resolve(tokens, unicode);
   }
 
-  std::unique_ptr<Input> PreparePOSFeatures(std::string_view input) const {
-    auto prepared = std::make_unique<Input>();
-    auto text = Preprocess(G2PUtils::FromUtf8(input), prepared->words, prepared->annotations);
-    if (text.size() > 1000000) throw std::out_of_range("English G2P: exceeds spaCy's 1000000-character limit");
-    prepared->lexical = frontend.PreparePOSFeatures(text);
-    return prepared;
-  }
-
-  std::string Run(const Input& input, const ortc::Tensor<float>& pos_scores) const {
-    auto lexical_tokens = input.lexical;
-    frontend.ApplyTags(lexical_tokens, pos_scores);
+  std::string Run(const Input& input, std::vector<LexicalToken> lexical_tokens) const {
     std::vector<Token> tokens;
     for (const auto& lexical : lexical_tokens) {
       Token token;
@@ -416,20 +406,31 @@ G2PTransformerEnglish::G2PTransformerEnglish(const std::filesystem::path& resour
 
 G2PTransformerEnglish::~G2PTransformerEnglish() = default;
 
-std::unique_ptr<G2PTransformer::PreparedInput> G2PTransformerEnglish::PreparePOSFeatures(
-    std::string_view text, ortc::Tensor<int64_t>& pos_features) const {
-  auto input = impl_->PreparePOSFeatures(text);
+OrtxStatus G2PTransformerEnglish::PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
+                                                     ortc::Tensor<int64_t>& pos_features) const {
+  auto input = std::make_unique<Input>();
+  const auto preprocessed = impl_->Preprocess(G2PUtils::FromUtf8(text), input->words, input->annotations);
+  if (preprocessed.size() > 1000000)
+    return {kOrtxErrorOutOfRange, "English G2P: text exceeds spaCy's 1,000,000-character limit"};
+  input->lexical = impl_->frontend.PreparePOSFeatures(preprocessed);
   const auto features = impl_->frontend.Features(input->lexical);
   auto* data = pos_features.Allocate({static_cast<int64_t>(input->lexical.size()), 6, 4});
   if (!features.empty()) {
     if (!data) throw std::bad_alloc();
     std::copy(features.begin(), features.end(), data);
   }
-  return input;
+  prepared = std::move(input);
+  return {};
 }
 
-std::string G2PTransformerEnglish::Compute(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores) const {
-  return impl_->Run(static_cast<const Input&>(prepared), pos_scores);
+OrtxStatus G2PTransformerEnglish::Compute(const PreparedInput& prepared, const ortc::Tensor<float>& pos_scores,
+                                          std::string& phonemes) const {
+  const auto& input = static_cast<const Input&>(prepared);
+  auto tokens = input.lexical;
+  auto status = impl_->frontend.ApplyTags(tokens, pos_scores);
+  if (!status.IsOk()) return status;
+  phonemes = impl_->Run(input, std::move(tokens));
+  return {};
 }
 
 }  // namespace ort_extensions

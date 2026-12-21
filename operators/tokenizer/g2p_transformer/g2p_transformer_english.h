@@ -16,9 +16,10 @@ class G2PTransformerEnglish final : public G2PTransformer {
   G2PTransformerEnglish(const std::filesystem::path& resources, bool british);
   ~G2PTransformerEnglish() override;
 
-  std::unique_ptr<PreparedInput> PreparePOSFeatures(std::string_view text,
-                                                    Ort::Custom::Tensor<int64_t>& pos_features) const override;
-  std::string Compute(const PreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores) const override;
+  OrtxStatus PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
+                                Ort::Custom::Tensor<int64_t>& pos_features) const override;
+  OrtxStatus Compute(const PreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores,
+                     std::string& phonemes) const override;
 
  private:
   struct Input;
