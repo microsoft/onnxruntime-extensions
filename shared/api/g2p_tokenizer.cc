@@ -72,8 +72,10 @@ OrtxStatus G2PTokenizer::PreparePOSFeatures(std::string_view text, G2PPreparedIn
   if (!current) return {kOrtxErrorInvalidArgument, "G2P tokenizer: Init must succeed before PreparePOSFeatures"};
   if (pos_features) return {kOrtxErrorInvalidArgument, "G2P tokenizer: feature output must be unallocated"};
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
+    if (!g2p::Utf8Text::IsValid(text)) return {kOrtxErrorInvalidArgument, "G2P tokenizer: text must be valid UTF-8"};
     auto input = std::make_unique<G2PPreparedInput::Impl>();
-    input->input = current->transformer->PreparePOSFeatures(text, pos_features);
+    auto status = current->transformer->PreparePOSFeatures(text, input->input, pos_features);
+    if (!status.IsOk()) return status;
     input->owner = current;
     prepared.impl_ = std::move(input);
     return {};
@@ -87,7 +89,10 @@ OrtxStatus G2PTokenizer::Compute(const G2PPreparedInput& prepared, const ortc::T
     return {kOrtxErrorInvalidArgument,
             "G2P tokenizer: prepared input is missing or belongs to a different initialization"};
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
-    return current->vocab_lookup.Compute(current->transformer->Compute(*prepared.impl_->input, pos_scores), input_ids);
+    std::string phonemes;
+    auto status = current->transformer->Compute(*prepared.impl_->input, pos_scores, phonemes);
+    if (!status.IsOk()) return status;
+    return current->vocab_lookup.Compute(phonemes, input_ids);
   });
 }
 

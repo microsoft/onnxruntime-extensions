@@ -327,20 +327,21 @@ std::vector<LexicalToken> Frontend::PreparePOSFeatures(View text) const {
   return tokens;
 }
 
-void Frontend::ApplyTags(std::vector<LexicalToken>& tokens, const ortc::Tensor<float>& scores) const {
+OrtxStatus Frontend::ApplyTags(std::vector<LexicalToken>& tokens, const ortc::Tensor<float>& scores) const {
   const std::vector<int64_t> shape{static_cast<int64_t>(tokens.size()), 50};
   if ((!scores && !tokens.empty()) || (scores && scores.Shape() != shape)) {
-    throw std::invalid_argument("English G2P: POS scores must have shape [prepared token count, 50]");
+    return {kOrtxErrorInvalidArgument, "English G2P: POS scores must have shape [prepared token count, 50]"};
   }
-  if (tokens.empty()) return;
+  if (tokens.empty()) return {};
   const float* data = scores.Data();
-  if (!data) throw std::invalid_argument("English G2P: POS scores have no data");
+  if (!data) return {kOrtxErrorInvalidArgument, "English G2P: POS scores have no data"};
+  if (!std::all_of(data, data + 50 * tokens.size(), [](float value) { return std::isfinite(value); }))
+    return {kOrtxErrorInvalidArgument, "English G2P: POS scores must be finite"};
   for (size_t i = 0; i < tokens.size(); ++i) {
     const auto* begin = data + 50 * i;
-    if (!std::all_of(begin, begin + 50, [](float value) { return std::isfinite(value); }))
-      throw std::invalid_argument("English G2P: POS scores must be finite");
-    tokens[i].tag = labels_.at(static_cast<size_t>(std::max_element(begin, begin + 50) - begin));
+    tokens[i].tag = labels_[static_cast<size_t>(std::max_element(begin, begin + 50) - begin)];
   }
+  return {};
 }
 
 }  // namespace ort_extensions::english_g2p

@@ -114,6 +114,8 @@ class Utf8Text {
  public:
   explicit Utf8Text(std::string_view value);  // Throws std::invalid_argument on invalid UTF-8.
   explicit Utf8Text(std::string&&) = delete;  // Would view a temporary.
+  // The same check without throwing, for validating untrusted input.
+  static bool IsValid(std::string_view value);
   std::string_view View() const { return value_; }
   size_t size() const { return value_.size(); }
   bool empty() const { return value_.empty(); }

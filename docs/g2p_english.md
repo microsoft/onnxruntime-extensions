@@ -16,8 +16,15 @@ Extensions does not create an ORT session, download files, or need Python.
 
 Configure with `-DOCOS_ENABLE_G2P=ON`. It is off by default and on in the
 `ort_genai` preset. It adds PCRE2 10.44 and utf8proc 2.8.0; both must provide
-Unicode 15.0.0. G2P sources compile with exceptions enabled even when
-`OCOS_ENABLE_CPP_EXCEPTIONS=OFF`, and errors are returned as `OrtxStatus`.
+Unicode 15.0.0.
+
+Like the other tokenizers, G2P requires C++ exceptions. When Extensions is built
+inside an ONNX Runtime build with exceptions disabled, enabling G2P turns
+exceptions on for Extensions, as the other tokenizers do. Invalid input (bad
+UTF-8, text over spaCy's limit, invalid POS scores, too many phoneme IDs) is
+returned as an `OrtxStatus` without throwing. Exceptions are used only for
+corrupt resources and internal failures, and the public methods convert them to
+`OrtxStatus`.
 
 ## Usage
 

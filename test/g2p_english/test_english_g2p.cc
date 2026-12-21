@@ -134,7 +134,8 @@ TEST(EnglishG2P, ReferenceSentencesMatchFeaturesAndKokoroPhonemes) {
       const auto text = sentence.at("text").get<std::string>();
       SCOPED_TRACE(std::string(british ? "GB: " : "US: ") + text);
       ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-      const auto prepared = g2p.PreparePOSFeatures(text, features);
+      std::unique_ptr<G2PTransformer::PreparedInput> prepared;
+      ASSERT_TRUE(g2p.PreparePOSFeatures(text, prepared, features).IsOk());
       std::vector<int64_t> expected;
       for (const auto& row : sentence.at("features")) {
         for (const auto& value : row) expected.push_back(value.get<int64_t>());
@@ -144,7 +145,9 @@ TEST(EnglishG2P, ReferenceSentencesMatchFeaturesAndKokoroPhonemes) {
       EXPECT_EQ(std::vector<int64_t>(features.Data(), features.Data() + features.NumberOfElement()), expected);
       auto predictions = ScoresForTags(sentence.at("tags"));
       ortc::Tensor<float> scores({count, 50}, predictions.data());
-      EXPECT_EQ(g2p.Compute(*prepared, scores), sentence.at(british ? "gb" : "us").get<std::string>());
+      std::string phonemes;
+      ASSERT_TRUE(g2p.Compute(*prepared, scores, phonemes).IsOk());
+      EXPECT_EQ(phonemes, sentence.at(british ? "gb" : "us").get<std::string>());
     }
   }
 }
@@ -154,10 +157,13 @@ TEST(EnglishG2P, CorrectsMisakiBugs) {
   const G2PTransformerEnglish g2p(Resources(), false);
   auto phonemes = [&](const std::string& text, const std::vector<std::string>& tags) {
     ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-    const auto prepared = g2p.PreparePOSFeatures(text, features);
+    std::unique_ptr<G2PTransformer::PreparedInput> prepared;
+    EXPECT_TRUE(g2p.PreparePOSFeatures(text, prepared, features).IsOk());
     auto predictions = ScoresForTags(Json(tags));
     ortc::Tensor<float> scores({static_cast<int64_t>(tags.size()), 50}, predictions.data());
-    return g2p.Compute(*prepared, scores);
+    std::string result;
+    EXPECT_TRUE(g2p.Compute(*prepared, scores, result).IsOk());
+    return result;
   };
   // Misaki shifts annotations one token left per preceding whitespace token.
   EXPECT_EQ(phonemes("Say  hello [world](/wˈɜɹlt/).", {"VB", "_SP", "UH", "NN", "."}), "sˈA həlˈO wˈɜɹlt.");
@@ -202,6 +208,35 @@ TEST(EnglishG2P, SplitsLongAffixRunsLikeSpacy) {
     ellipses += "…";
   }
   EXPECT_EQ(texts(han + ellipses), run({han}, "……", 10));
+}
+
+TEST(EnglishG2P, ReportsInvalidInputAsStatusWithoutThrowing) {
+  // Like the other tokenizers, bad input returns an OrtxStatus; exceptions are reserved for corrupt resources and
+  // internal failures, so these errors do not depend on exception support.
+  const G2PTransformerEnglish g2p(Resources(), false);
+  std::unique_ptr<G2PTransformer::PreparedInput> prepared;
+  ortc::Tensor<int64_t> unused(&CppAllocator::Instance());
+  OrtxStatus status;
+  EXPECT_NO_THROW(status = g2p.PreparePOSFeatures(std::string(1000001, 'a'), prepared, unused));
+  EXPECT_EQ(status.Code(), kOrtxErrorOutOfRange);
+  EXPECT_FALSE(prepared);
+  EXPECT_FALSE(unused);
+
+  const auto& hello = Sentence("Hello, world!");
+  ortc::Tensor<int64_t> features(&CppAllocator::Instance());
+  ASSERT_TRUE(g2p.PreparePOSFeatures(hello.at("text").get<std::string>(), prepared, features).IsOk());
+  const auto count = features.Shape()[0];
+  auto predictions = ScoresForTags(hello.at("tags"));
+  auto non_finite = predictions;
+  non_finite.back() = std::numeric_limits<float>::quiet_NaN();
+  ortc::Tensor<float> missing(&CppAllocator::Instance()), wrong_shape({count, 49}, predictions.data()),
+      no_data({count, 50}, nullptr), nan({count, 50}, non_finite.data());
+  for (const auto* scores : {&missing, &wrong_shape, &no_data, &nan}) {
+    std::string phonemes;
+    EXPECT_NO_THROW(status = g2p.Compute(*prepared, *scores, phonemes));
+    EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
+    EXPECT_TRUE(phonemes.empty());
+  }
 }
 
 TEST(G2PTokenizer, MapsReferencePhonemesThroughTheVocabulary) {
