@@ -50,9 +50,9 @@ OrtxStatus G2PVocabLookup::Init(const std::filesystem::path& model_config) {
   });
 }
 
-OrtxStatus G2PVocabLookup::Compute(std::string_view phonemes, ortc::Tensor<int64_t>& input_ids) const {
+OrtxStatus G2PVocabLookup::ToVocabInputIds(std::string_view phonemes, ortc::Tensor<int64_t>& input_ids) const {
   if (input_ids) return {kOrtxErrorInvalidArgument, "G2P vocabulary: output tensor must be unallocated"};
-  if (!context_length_) return {kOrtxErrorInvalidArgument, "G2P vocabulary: Init must succeed before Compute"};
+  if (!context_length_) return {kOrtxErrorInvalidArgument, "G2P vocabulary: Init must succeed first"};
   return g2p::G2PUtils::WithStatus([&]() -> OrtxStatus {
     std::vector<int64_t> ids;
     ids.reserve((std::min)(phonemes.size(), context_length_ - 2) + 2);

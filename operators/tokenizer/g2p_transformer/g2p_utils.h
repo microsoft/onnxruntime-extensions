@@ -37,6 +37,7 @@ class G2PUtils {
   static bool Has(View characters, char32_t c);
   static bool StartsWith(View value, View prefix);
   static bool EndsWith(View value, View suffix);
+  static bool IsAsciiDigit(char32_t c) { return c >= U'0' && c <= U'9'; }
   static bool AsciiDigits(View value);
   static Text Replace(Text value, View before, View after);
   static std::vector<Text> Split(View value, char32_t separator);
@@ -63,15 +64,7 @@ class G2PUtils {
   }
 };
 
-}  // namespace ort_extensions::g2p
-
-namespace ort_extensions::english_g2p {
-
-using g2p::G2PUtils;
-using g2p::Json;
-using g2p::Text;
-using g2p::View;
-
+// Python str semantics for the character classes, case mappings, and splitting that the G2P rules rely on.
 class Unicode {
  public:
   explicit Unicode(const Json& data);
@@ -96,10 +89,6 @@ class Unicode {
   const Character& Get(char32_t c) const;
   std::unordered_map<char32_t, Character> characters_;
 };
-
-}  // namespace ort_extensions::english_g2p
-
-namespace ort_extensions::g2p {
 
 struct RegexMatch {
   size_t begin;
@@ -144,8 +133,3 @@ class Regex {
 };
 
 }  // namespace ort_extensions::g2p
-
-namespace ort_extensions::english_g2p {
-using g2p::Regex;
-using g2p::Utf8Text;
-}  // namespace ort_extensions::english_g2p

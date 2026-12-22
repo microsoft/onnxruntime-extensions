@@ -2,30 +2,30 @@
 // Licensed under the MIT License.
 
 #include "g2p_tokenizer.h"
-#include "g2p_transformer_english.h"
-#include "frontend.h"
+#include "g2p_transformer.h"
+#include "pos_tokenizer.h"
 #include "c_api_utils.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <limits>
 #include <gtest/gtest.h>
 
 namespace {
 using namespace ort_extensions;
-namespace detail = ort_extensions::english_g2p;
-using Json = detail::Json;
+namespace english = ort_extensions::g2p::english;
+using g2p::G2PUtils;
+using Json = g2p::Json;
 
 // Linguistic resources ship with the model and are deployed here; they are not checked in.
 std::filesystem::path Resources() { return std::filesystem::path("data") / "g2p_english"; }
 
 // Kokoro phoneme strings recorded from Misaki e820629 with Kokoro's settings and no eSpeak fallback.
 const Json& Sentences() {
-  static const auto cases =
-      detail::G2PUtils::LoadJson(std::filesystem::path("data") / "g2p_english_cases" / "sentences.json");
+  static const auto cases = G2PUtils::LoadJson(std::filesystem::path("data") / "g2p_english_cases" / "sentences.json");
   return cases;
 }
 
@@ -37,17 +37,49 @@ const Json& Sentence(std::string_view text) {
   return *found;
 }
 
-std::vector<float> ScoresForTags(const Json& tags) {
-  // Compute consumes argmax labels, so fixed tags can be supplied as one-hot score rows.
+std::vector<int64_t> FeatureValues(const Json& sentence) {
+  std::vector<int64_t> values;
+  for (const auto& row : sentence.at("features")) {
+    for (const auto& value : row) values.push_back(value.get<int64_t>());
+  }
+  return values;
+}
+
+// One-hot scores for fixed tags. G2P keeps each token's highest-scoring tag, so these stand in for the POS model.
+OrtxStatus WriteScores(const Json& tags, ortc::Tensor<float>& scores) {
   static const auto labels =
-      detail::G2PUtils::LoadJson(Resources() / "tokenizer.json").at("labels").get<std::vector<std::string>>();
-  std::vector<float> scores(tags.size() * labels.size(), 0.0f);
+      G2PUtils::LoadJson(Resources() / "tokenizer.json").at("labels").get<std::vector<std::string>>();
+  auto* data = scores.Allocate({static_cast<int64_t>(tags.size()), static_cast<int64_t>(labels.size())});
+  std::fill(data, data + tags.size() * labels.size(), 0.0f);
   for (size_t row = 0; row < tags.size(); ++row) {
     const auto label = std::find(labels.begin(), labels.end(), tags[row].get<std::string>());
-    if (label == labels.end()) throw std::invalid_argument("Unknown reference POS tag");
-    scores[row * labels.size() + static_cast<size_t>(label - labels.begin())] = 1.0f;
+    if (label == labels.end()) return {kOrtxErrorInvalidArgument, "Unknown reference POS tag"};
+    data[row * labels.size() + static_cast<size_t>(label - labels.begin())] = 1.0f;
   }
-  return scores;
+  return {};
+}
+
+// Stands in for tagger.onnx: returns the recorded tags of the reference sentence with these features.
+OrtxStatus ReferenceTagger(const ortc::Tensor<int64_t>& features, ortc::Tensor<float>& scores) {
+  const std::vector<int64_t> values(features.Data(), features.Data() + features.NumberOfElement());
+  for (const auto& sentence : Sentences()) {
+    if (FeatureValues(sentence) == values) return WriteScores(sentence.at("tags"), scores);
+  }
+  return {kOrtxErrorInvalidArgument, "Features match no reference sentence"};
+}
+
+std::unique_ptr<G2PTransformer> English(bool british, POSTagger pos_tagger) {
+  std::unique_ptr<G2PTransformer> g2p;
+  const auto status = CreateG2PTransformer(british ? "en-GB" : "en-US", Resources(), std::move(pos_tagger), g2p);
+  if (!status.IsOk()) throw std::runtime_error(status.ToString());
+  return g2p;
+}
+
+std::string Phonemes(const G2PTransformer& g2p, std::string_view text) {
+  std::string phonemes;
+  const auto status = g2p.Phonemize(text, phonemes);
+  if (!status.IsOk()) throw std::runtime_error(status.ToString());
+  return phonemes;
 }
 
 // A Kokoro-style config whose vocabulary covers every symbol in the reference phonemes.
@@ -60,8 +92,8 @@ class Config {
     Json vocab = Json::object();
     for (const auto& sentence : Sentences()) {
       for (const auto* accent : {"us", "gb"}) {
-        for (auto c : detail::G2PUtils::FromUtf8(sentence.at(accent).get<std::string>())) {
-          const auto symbol = detail::G2PUtils::ToUtf8(std::u32string(1, c));
+        for (auto c : G2PUtils::FromUtf8(sentence.at(accent).get<std::string>())) {
+          const auto symbol = G2PUtils::ToUtf8(std::u32string(1, c));
           if (!vocab.contains(symbol)) {
             const auto id = vocab.size() + 1;
             vocab[symbol] = id;
@@ -84,8 +116,8 @@ class Config {
   const std::filesystem::path& Path() const { return path_; }
   std::vector<int64_t> Ids(const std::string& phonemes) const {
     std::vector<int64_t> ids{0};
-    for (auto c : detail::G2PUtils::FromUtf8(phonemes))
-      ids.push_back(vocab_.at(detail::G2PUtils::ToUtf8(std::u32string(1, c))).get<int64_t>());
+    for (auto c : G2PUtils::FromUtf8(phonemes))
+      ids.push_back(vocab_.at(G2PUtils::ToUtf8(std::u32string(1, c))).get<int64_t>());
     ids.push_back(0);
     return ids;
   }
@@ -95,75 +127,62 @@ class Config {
   Json vocab_;
 };
 
-std::vector<int64_t> TokenIds(const G2PTokenizer& tokenizer, std::string_view text, const Json& tags) {
-  G2PPreparedInput prepared;
-  ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-  auto status = tokenizer.PreparePOSFeatures(text, prepared, features);
-  if (!status.IsOk()) throw std::runtime_error(status.ToString());
-  auto predictions = ScoresForTags(tags);
-  ortc::Tensor<float> scores({features.Shape()[0], 50}, predictions.data());
+std::vector<int64_t> TokenIds(const G2PTokenizer& tokenizer, std::string_view text) {
   ortc::Tensor<int64_t> ids(&CppAllocator::Instance());
-  status = tokenizer.Compute(prepared, scores, ids);
+  const auto status = tokenizer.Compute(text, ids);
   if (!status.IsOk()) throw std::runtime_error(status.ToString());
   return {ids.Data(), ids.Data() + ids.NumberOfElement()};
 }
 
 TEST(EnglishG2P, TokenizerExceptionsMatchTheDeployedRules) {
   // spaCy applies a special case to its whole key, yielding exactly the rule's pieces and explicit norms.
-  detail::Unicode unicode(detail::G2PUtils::LoadJson(Resources() / "unicode.json"));
-  detail::Frontend frontend(Resources(), unicode);
-  const auto rules = detail::G2PUtils::LoadJson(Resources() / "tokenizer.json").at("rules");
+  g2p::Unicode unicode(G2PUtils::LoadJson(Resources() / "unicode.json"));
+  english::POSTokenizer tokenizer(Resources(), unicode);
+  const auto rules = G2PUtils::LoadJson(Resources() / "tokenizer.json").at("rules");
   ASSERT_GT(rules.size(), 1000u);
   for (const auto& rule : rules.items()) {
     SCOPED_TRACE(rule.key());
-    const auto tokens = frontend.PreparePOSFeatures(detail::G2PUtils::FromUtf8(rule.key()));
+    const auto tokens = tokenizer.ToTokens(G2PUtils::FromUtf8(rule.key()));
     ASSERT_EQ(tokens.size(), rule.value().size());
     for (size_t i = 0; i < tokens.size(); ++i) {
       const auto& piece = rule.value()[i];
-      EXPECT_EQ(detail::G2PUtils::ToUtf8(tokens[i].text), piece.at("text").get<std::string>());
+      EXPECT_EQ(G2PUtils::ToUtf8(tokens[i].text), piece.at("text").get<std::string>());
       if (!piece.at("norm").is_null())
-        EXPECT_EQ(detail::G2PUtils::ToUtf8(tokens[i].normalized), piece.at("norm").get<std::string>());
+        EXPECT_EQ(G2PUtils::ToUtf8(tokens[i].normalized), piece.at("norm").get<std::string>());
     }
   }
 }
 
 TEST(EnglishG2P, ReferenceSentencesMatchFeaturesAndKokoroPhonemes) {
+  // The tagger checks that it receives the recorded spaCy features, then returns the recorded tags.
+  const Json* reference = nullptr;
+  const auto tagger = [&](const ortc::Tensor<int64_t>& features, ortc::Tensor<float>& scores) {
+    const auto count = static_cast<int64_t>(reference->at("tags").size());
+    EXPECT_EQ(features.Shape(), (std::vector<int64_t>{count, 6, 4}));
+    EXPECT_EQ(std::vector<int64_t>(features.Data(), features.Data() + features.NumberOfElement()),
+              FeatureValues(*reference));
+    return WriteScores(reference->at("tags"), scores);
+  };
   for (const bool british : {false, true}) {
-    const G2PTransformerEnglish g2p(Resources(), british);
+    const auto g2p = English(british, tagger);
     for (const auto& sentence : Sentences()) {
+      reference = &sentence;
       const auto text = sentence.at("text").get<std::string>();
       SCOPED_TRACE(std::string(british ? "GB: " : "US: ") + text);
-      ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-      std::unique_ptr<G2PTransformer::PreparedInput> prepared;
-      ASSERT_TRUE(g2p.PreparePOSFeatures(text, prepared, features).IsOk());
-      std::vector<int64_t> expected;
-      for (const auto& row : sentence.at("features")) {
-        for (const auto& value : row) expected.push_back(value.get<int64_t>());
-      }
-      const auto count = static_cast<int64_t>(sentence.at("tags").size());
-      EXPECT_EQ(features.Shape(), (std::vector<int64_t>{count, 6, 4}));
-      EXPECT_EQ(std::vector<int64_t>(features.Data(), features.Data() + features.NumberOfElement()), expected);
-      auto predictions = ScoresForTags(sentence.at("tags"));
-      ortc::Tensor<float> scores({count, 50}, predictions.data());
-      std::string phonemes;
-      ASSERT_TRUE(g2p.Compute(*prepared, scores, phonemes).IsOk());
-      EXPECT_EQ(phonemes, sentence.at(british ? "gb" : "us").get<std::string>());
+      EXPECT_EQ(Phonemes(*g2p, text), sentence.at(british ? "gb" : "us").get<std::string>());
     }
   }
 }
 
 TEST(EnglishG2P, CorrectsMisakiBugs) {
   // Expected strings come from Misaki e820629 with these fixes applied; unmodified Misaki differs on each.
-  const G2PTransformerEnglish g2p(Resources(), false);
-  auto phonemes = [&](const std::string& text, const std::vector<std::string>& tags) {
-    ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-    std::unique_ptr<G2PTransformer::PreparedInput> prepared;
-    EXPECT_TRUE(g2p.PreparePOSFeatures(text, prepared, features).IsOk());
-    auto predictions = ScoresForTags(Json(tags));
-    ortc::Tensor<float> scores({static_cast<int64_t>(tags.size()), 50}, predictions.data());
-    std::string result;
-    EXPECT_TRUE(g2p.Compute(*prepared, scores, result).IsOk());
-    return result;
+  std::vector<std::string> tags;
+  const auto g2p = English(false, [&](const ortc::Tensor<int64_t>&, ortc::Tensor<float>& scores) {
+    return WriteScores(Json(tags), scores);
+  });
+  auto phonemes = [&](const std::string& text, std::vector<std::string> text_tags) {
+    tags = std::move(text_tags);
+    return Phonemes(*g2p, text);
   };
   // Misaki shifts annotations one token left per preceding whitespace token.
   EXPECT_EQ(phonemes("Say  hello [world](/wˈɜɹlt/).", {"VB", "_SP", "UH", "NN", "."}), "sˈA həlˈO wˈɜɹlt.");
@@ -184,12 +203,12 @@ TEST(EnglishG2P, CorrectsMisakiBugs) {
 TEST(EnglishG2P, SplitsLongAffixRunsLikeSpacy) {
   // spaCy 3.8.5 tokens for affix runs longer than the suffix search window. The first took minutes when every
   // stripped suffix rescanned the whole span.
-  detail::Unicode unicode(detail::G2PUtils::LoadJson(Resources() / "unicode.json"));
-  detail::Frontend frontend(Resources(), unicode);
+  g2p::Unicode unicode(G2PUtils::LoadJson(Resources() / "unicode.json"));
+  english::POSTokenizer tokenizer(Resources(), unicode);
   auto texts = [&](const std::string& text) {
     std::vector<std::string> result;
-    for (const auto& token : frontend.PreparePOSFeatures(detail::G2PUtils::FromUtf8(text)))
-      result.push_back(detail::G2PUtils::ToUtf8(token.text));
+    for (const auto& token : tokenizer.ToTokens(G2PUtils::FromUtf8(text)))
+      result.push_back(G2PUtils::ToUtf8(token.text));
     return result;
   };
   using Tokens = std::vector<std::string>;
@@ -213,27 +232,31 @@ TEST(EnglishG2P, SplitsLongAffixRunsLikeSpacy) {
 TEST(EnglishG2P, ReportsInvalidInputAsStatusWithoutThrowing) {
   // Like the other tokenizers, bad input returns an OrtxStatus; exceptions are reserved for corrupt resources and
   // internal failures, so these errors do not depend on exception support.
-  const G2PTransformerEnglish g2p(Resources(), false);
-  std::unique_ptr<G2PTransformer::PreparedInput> prepared;
-  ortc::Tensor<int64_t> unused(&CppAllocator::Instance());
-  OrtxStatus status;
-  EXPECT_NO_THROW(status = g2p.PreparePOSFeatures(std::string(1000001, 'a'), prepared, unused));
-  EXPECT_EQ(status.Code(), kOrtxErrorOutOfRange);
-  EXPECT_FALSE(prepared);
-  EXPECT_FALSE(unused);
-
   const auto& hello = Sentence("Hello, world!");
-  ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-  ASSERT_TRUE(g2p.PreparePOSFeatures(hello.at("text").get<std::string>(), prepared, features).IsOk());
-  const auto count = features.Shape()[0];
-  auto predictions = ScoresForTags(hello.at("tags"));
-  auto non_finite = predictions;
-  non_finite.back() = std::numeric_limits<float>::quiet_NaN();
-  ortc::Tensor<float> missing(&CppAllocator::Instance()), wrong_shape({count, 49}, predictions.data()),
-      no_data({count, 50}, nullptr), nan({count, 50}, non_finite.data());
-  for (const auto* scores : {&missing, &wrong_shape, &no_data, &nan}) {
-    std::string phonemes;
-    EXPECT_NO_THROW(status = g2p.Compute(*prepared, *scores, phonemes));
+  const auto count = static_cast<int64_t>(hello.at("tags").size());
+  std::function<void(ortc::Tensor<float>&)> respond;
+  bool called = false;
+  const auto g2p = English(false, [&](const ortc::Tensor<int64_t>&, ortc::Tensor<float>& scores) {
+    called = true;
+    respond(scores);
+    return OrtxStatus{};
+  });
+  std::string phonemes;
+  OrtxStatus status;
+  EXPECT_NO_THROW(status = g2p->Phonemize(std::string(1000001, 'a'), phonemes));
+  EXPECT_EQ(status.Code(), kOrtxErrorOutOfRange);
+  EXPECT_FALSE(called);
+
+  // The tagger returns no scores, the wrong shape, or non-finite scores.
+  const std::vector<std::function<void(ortc::Tensor<float>&)>> invalid{
+      [](ortc::Tensor<float>&) {},
+      [&](ortc::Tensor<float>& scores) { std::fill_n(scores.Allocate({count, 49}), count * 49, 0.0f); },
+      [&](ortc::Tensor<float>& scores) {
+        std::fill_n(scores.Allocate({count, 50}), count * 50, std::numeric_limits<float>::quiet_NaN());
+      }};
+  for (const auto& scores : invalid) {
+    respond = scores;
+    EXPECT_NO_THROW(status = g2p->Phonemize(hello.at("text").get<std::string>(), phonemes));
     EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
     EXPECT_TRUE(phonemes.empty());
   }
@@ -242,11 +265,11 @@ TEST(EnglishG2P, ReportsInvalidInputAsStatusWithoutThrowing) {
 TEST(G2PTokenizer, MapsReferencePhonemesThroughTheVocabulary) {
   const Config config;
   G2PTokenizer tokenizer;
-  const auto status = tokenizer.Init("en-US", Resources(), config.Path());
+  const auto status = tokenizer.Init("en-US", Resources(), config.Path(), ReferenceTagger);
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   for (const auto& sentence : Sentences()) {
     SCOPED_TRACE(sentence.at("text").get<std::string>());
-    EXPECT_EQ(TokenIds(tokenizer, sentence.at("text").get<std::string>(), sentence.at("tags")),
+    EXPECT_EQ(TokenIds(tokenizer, sentence.at("text").get<std::string>()),
               config.Ids(sentence.at("us").get<std::string>()));
   }
 }
@@ -254,160 +277,103 @@ TEST(G2PTokenizer, MapsReferencePhonemesThroughTheVocabulary) {
 TEST(G2PTokenizer, InitValidatesInputsAndKeepsThePreviousInitialization) {
   const Config config;
   const auto& apple = Sentence("The apple and the banana.");
+  const auto text = apple.at("text").get<std::string>();
   G2PTokenizer tokenizer;
-  ASSERT_TRUE(tokenizer.Init("EN-gb", Resources(), config.Path()).IsOk());
-  const auto british = TokenIds(tokenizer, apple.at("text").get<std::string>(), apple.at("tags"));
+  ASSERT_TRUE(tokenizer.Init("EN-gb", Resources(), config.Path(), ReferenceTagger).IsOk());
+  const auto british = TokenIds(tokenizer, text);
   EXPECT_EQ(british, config.Ids(apple.at("gb").get<std::string>()));
   for (const auto* locale : {"", "en", "ja-JP", "en_US"}) {
-    EXPECT_EQ(tokenizer.Init(locale, Resources(), config.Path()).Code(), kOrtxErrorNotImplemented);
+    EXPECT_EQ(tokenizer.Init(locale, Resources(), config.Path(), ReferenceTagger).Code(), kOrtxErrorNotImplemented);
   }
-  EXPECT_EQ(tokenizer.Init("en-US", Resources(), config.Path().string() + ".missing").Code(), kOrtxErrorInvalidFile);
-  EXPECT_EQ(tokenizer.Init("en-US", Resources() / "missing", config.Path()).Code(), kOrtxErrorInvalidFile);
-  EXPECT_EQ(TokenIds(tokenizer, apple.at("text").get<std::string>(), apple.at("tags")), british);
+  EXPECT_EQ(tokenizer.Init("en-US", Resources(), config.Path()).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(tokenizer.Init("en-US", Resources(), config.Path().string() + ".missing", ReferenceTagger).Code(),
+            kOrtxErrorInvalidFile);
+  EXPECT_EQ(tokenizer.Init("en-US", Resources() / "missing", config.Path(), ReferenceTagger).Code(),
+            kOrtxErrorInvalidFile);
+  EXPECT_EQ(TokenIds(tokenizer, text), british);
 }
 
-TEST(G2PTokenizer, InitCanReplaceTheInitializationWhileRequestsRun) {
+TEST(G2PTokenizer, ConcurrentRequestsShareTheTagger) {
+  const Config config;
+  G2PTokenizer tokenizer;
+  ASSERT_TRUE(tokenizer.Init("en-US", Resources(), config.Path(), ReferenceTagger).IsOk());
+  const auto& apple = Sentence("The apple and the banana.");
+  const auto& hello = Sentence("Hello, world!");
+  auto first = std::async(std::launch::async, [&] { return TokenIds(tokenizer, apple.at("text").get<std::string>()); });
+  auto second =
+      std::async(std::launch::async, [&] { return TokenIds(tokenizer, hello.at("text").get<std::string>()); });
+  EXPECT_EQ(first.get(), config.Ids(apple.at("us").get<std::string>()));
+  EXPECT_EQ(second.get(), config.Ids(hello.at("us").get<std::string>()));
+}
+
+TEST(G2PTokenizer, RejectsInvalidTextTaggerResultsAndOutputs) {
   const Config config;
   const auto& apple = Sentence("The apple and the banana.");
   const auto text = apple.at("text").get<std::string>();
-  const auto us = config.Ids(apple.at("us").get<std::string>()), gb = config.Ids(apple.at("gb").get<std::string>());
-  ASSERT_NE(us, gb);
+  const auto count = static_cast<int64_t>(apple.at("tags").size());
+  POSTagger respond = ReferenceTagger;
+  size_t calls = 0;
   G2PTokenizer tokenizer;
-  ASSERT_TRUE(tokenizer.Init("en-US", Resources(), config.Path()).IsOk());
-  std::atomic<bool> done{false};
-  auto request = [&] {
-    size_t completed = 0;
-    while (!done) {
-      G2PPreparedInput prepared;
-      ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-      EXPECT_TRUE(tokenizer.PreparePOSFeatures(text, prepared, features).IsOk());
-      auto predictions = ScoresForTags(apple.at("tags"));
-      ortc::Tensor<float> scores({features.Shape()[0], 50}, predictions.data());
-      ortc::Tensor<int64_t> ids(&CppAllocator::Instance());
-      const auto status = tokenizer.Compute(prepared, scores, ids);
-      // A reinitialization between the two calls rejects the prepared input; otherwise the IDs match one accent.
-      if (status.Code() == kOrtxErrorInvalidArgument) continue;
-      EXPECT_TRUE(status.IsOk()) << status.ToString();
-      const std::vector<int64_t> result(ids.Data(), ids.Data() + ids.NumberOfElement());
-      EXPECT_TRUE(result == us || result == gb);
-      ++completed;
-    }
-    return completed;
-  };
-  auto first = std::async(std::launch::async, request);
-  auto second = std::async(std::launch::async, request);
-  for (const auto* locale : {"en-GB", "en-US", "en-GB", "en-US"}) {
-    EXPECT_TRUE(tokenizer.Init(locale, Resources(), config.Path()).IsOk());
-  }
-  done = true;
-  EXPECT_GT(first.get() + second.get(), 0u);
-  EXPECT_EQ(TokenIds(tokenizer, text, apple.at("tags")), us);
-}
-
-TEST(G2PTokenizer, PreparedInputsAreIndependentAndBoundToTheirInitialization) {
-  const Config config;
-  G2PTokenizer tokenizer;
-  ASSERT_TRUE(tokenizer.Init("en-US", Resources(), config.Path()).IsOk());
-  const auto& apple = Sentence("The apple and the banana.");
-  const auto& hello = Sentence("Hello, world!");
-  G2PPreparedInput first, second;
-  ortc::Tensor<int64_t> first_features(&CppAllocator::Instance()), second_features(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures(apple.at("text").get<std::string>(), first, first_features).IsOk());
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures(hello.at("text").get<std::string>(), second, second_features).IsOk());
-  auto first_predictions = ScoresForTags(apple.at("tags"));
-  auto second_predictions = ScoresForTags(hello.at("tags"));
-  ortc::Tensor<float> first_scores({first_features.Shape()[0], 50}, first_predictions.data());
-  ortc::Tensor<float> second_scores({second_features.Shape()[0], 50}, second_predictions.data());
-  auto complete = [](const G2PTokenizer& target, const G2PPreparedInput& input, const ortc::Tensor<float>& scores) {
+  ASSERT_TRUE(tokenizer
+                  .Init("en-US", Resources(), config.Path(),
+                        [&](const ortc::Tensor<int64_t>& features, ortc::Tensor<float>& scores) {
+                          ++calls;
+                          return respond(features, scores);
+                        })
+                  .IsOk());
+  auto reject = [&](const std::string& input, extError_t code) {
     ortc::Tensor<int64_t> ids(&CppAllocator::Instance());
-    const auto status = target.Compute(input, scores, ids);
-    if (!status.IsOk()) throw std::runtime_error(status.ToString());
-    return std::vector<int64_t>(ids.Data(), ids.Data() + ids.NumberOfElement());
-  };
-  auto moved = std::move(first);
-  ortc::Tensor<int64_t> unused(&CppAllocator::Instance());
-  EXPECT_EQ(tokenizer.Compute(first, first_scores, unused).Code(), kOrtxErrorInvalidArgument);
-  auto a = std::async(std::launch::async, [&] { return complete(tokenizer, moved, first_scores); });
-  auto b = std::async(std::launch::async, [&] { return complete(tokenizer, second, second_scores); });
-  EXPECT_EQ(a.get(), config.Ids(apple.at("us").get<std::string>()));
-  EXPECT_EQ(b.get(), config.Ids(hello.at("us").get<std::string>()));
-
-  G2PTokenizer other;
-  ASSERT_TRUE(other.Init("en-US", Resources(), config.Path()).IsOk());
-  EXPECT_EQ(other.Compute(moved, first_scores, unused).Code(), kOrtxErrorInvalidArgument);
-  G2PTokenizer relocated = std::move(tokenizer);
-  EXPECT_EQ(complete(relocated, moved, first_scores), config.Ids(apple.at("us").get<std::string>()));
-  ASSERT_TRUE(relocated.Init("en-US", Resources(), config.Path()).IsOk());
-  EXPECT_EQ(relocated.Compute(moved, first_scores, unused).Code(), kOrtxErrorInvalidArgument);
-  EXPECT_FALSE(unused);
-}
-
-TEST(G2PTokenizer, RejectsInvalidTextScoresAndOutputs) {
-  const Config config;
-  G2PTokenizer tokenizer;
-  ASSERT_TRUE(tokenizer.Init("en-US", Resources(), config.Path()).IsOk());
-  const auto& apple = Sentence("The apple and the banana.");
-  G2PPreparedInput prepared;
-  ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures(apple.at("text").get<std::string>(), prepared, features).IsOk());
-  const auto count = features.Shape()[0];
-  auto predictions = ScoresForTags(apple.at("tags"));
-  auto reject = [&](const ortc::Tensor<float>& scores) {
-    ortc::Tensor<int64_t> ids(&CppAllocator::Instance());
-    const auto status = tokenizer.Compute(prepared, scores, ids);
-    EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
+    const auto status = tokenizer.Compute(input, ids);
+    EXPECT_EQ(status.Code(), code);
     EXPECT_STRNE(status.Message(), "");
     EXPECT_FALSE(ids);
+    return status;
   };
-  ortc::Tensor<float> missing(&CppAllocator::Instance());
-  reject(missing);
-  for (const auto& shape :
-       {std::vector<int64_t>{count, 49}, std::vector<int64_t>{count + 1, 50}, std::vector<int64_t>{1, count, 50}}) {
-    ortc::Tensor<float> scores(shape, predictions.data());
-    reject(scores);
-  }
-  ortc::Tensor<float> no_data({count, 50}, nullptr);
-  reject(no_data);
-  for (float invalid : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
-    auto copy = predictions;
-    copy[0] = invalid;
-    ortc::Tensor<float> scores({count, 50}, copy.data());
-    reject(scores);
+
+  // The tagger returns no scores, the wrong shape, or non-finite scores.
+  respond = [](const ortc::Tensor<int64_t>&, ortc::Tensor<float>&) { return OrtxStatus{}; };
+  reject(text, kOrtxErrorInvalidArgument);
+  const std::vector<std::pair<std::vector<int64_t>, float>> invalid{
+      {{count, 49}, 0.0f},
+      {{count + 1, 50}, 0.0f},
+      {{1, count, 50}, 0.0f},
+      {{count, 50}, std::numeric_limits<float>::quiet_NaN()},
+      {{count, 50}, std::numeric_limits<float>::infinity()}};
+  for (const auto& scores : invalid) {
+    respond = [&scores](const ortc::Tensor<int64_t>&, ortc::Tensor<float>& output) {
+      auto* data = output.Allocate(scores.first);
+      std::fill(data, data + output.NumberOfElement(), scores.second);
+      return OrtxStatus{};
+    };
+    reject(text, kOrtxErrorInvalidArgument);
   }
 
-  ortc::Tensor<float> valid({count, 50}, predictions.data());
-  ortc::Tensor<int64_t> ids(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.Compute(prepared, valid, ids).IsOk());
-  const auto first = std::vector<int64_t>(ids.Data(), ids.Data() + ids.NumberOfElement());
-  EXPECT_EQ(tokenizer.Compute(prepared, valid, ids).Code(), kOrtxErrorInvalidArgument);
-  EXPECT_EQ(std::vector<int64_t>(ids.Data(), ids.Data() + ids.NumberOfElement()), first);
+  // The tagger's own errors, returned or thrown, come back from Compute.
+  respond = [](const ortc::Tensor<int64_t>&, ortc::Tensor<float>&) {
+    return OrtxStatus{kOrtxErrorInvalidFile, "tagger failed"};
+  };
+  EXPECT_STREQ(reject(text, kOrtxErrorInvalidFile).Message(), "tagger failed");
+  respond = [](const ortc::Tensor<int64_t>&, ortc::Tensor<float>&) -> OrtxStatus {
+    throw std::runtime_error("tagger threw");
+  };
+  EXPECT_STREQ(reject(text, kOrtxErrorInternal).Message(), "tagger threw");
+
+  // Bad outputs and text, and empty text, never reach the tagger.
+  respond = ReferenceTagger;
+  const auto before = calls;
   ortc::Tensor<int64_t> allocated(&CppAllocator::Instance());
   allocated.Allocate({1});
-  EXPECT_EQ(tokenizer.PreparePOSFeatures("text", prepared, allocated).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(tokenizer.Compute(text, allocated).Code(), kOrtxErrorInvalidArgument);
+  reject(std::string("\xc0\xaf", 2), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(TokenIds(tokenizer, ""), (std::vector<int64_t>{0, 0}));
+  EXPECT_EQ(calls, before);
 
-  ortc::Tensor<int64_t> invalid_features(&CppAllocator::Instance());
-  EXPECT_EQ(tokenizer.PreparePOSFeatures(std::string("\xc0\xaf", 2), prepared, invalid_features).Code(),
-            kOrtxErrorInvalidArgument);
-  EXPECT_FALSE(invalid_features);
-  reject(valid);
-
-  G2PPreparedInput empty;
-  ortc::Tensor<int64_t> empty_features(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures("", empty, empty_features).IsOk());
-  EXPECT_EQ(empty_features.Shape(), (std::vector<int64_t>{0, 6, 4}));
-  ortc::Tensor<int64_t> empty_ids(&CppAllocator::Instance());
-  ASSERT_TRUE(tokenizer.Compute(empty, missing, empty_ids).IsOk());
-  EXPECT_EQ(std::vector<int64_t>(empty_ids.Data(), empty_ids.Data() + empty_ids.NumberOfElement()),
-            (std::vector<int64_t>{0, 0}));
-
-  ortc::Tensor<int64_t> unused(&CppAllocator::Instance());
-  G2PPreparedInput too_long;
-  ASSERT_TRUE(tokenizer.PreparePOSFeatures(std::string(511, '!'), too_long, unused).IsOk());
-  auto long_predictions = ScoresForTags(Json(std::vector<std::string>(511, ".")));
-  ortc::Tensor<float> long_scores({unused.Shape()[0], 50}, long_predictions.data());
-  ortc::Tensor<int64_t> long_ids(&CppAllocator::Instance());
-  EXPECT_EQ(tokenizer.Compute(too_long, long_scores, long_ids).Code(), kOrtxErrorOutOfRange);
-  EXPECT_FALSE(long_ids);
+  respond = [](const ortc::Tensor<int64_t>& features, ortc::Tensor<float>& scores) {
+    return WriteScores(Json(std::vector<std::string>(static_cast<size_t>(features.Shape()[0]), ".")), scores);
+  };
+  reject(std::string(511, '!'), kOrtxErrorOutOfRange);
+  respond = ReferenceTagger;
+  EXPECT_EQ(TokenIds(tokenizer, text), config.Ids(apple.at("us").get<std::string>()));
 }
 
 }  // namespace

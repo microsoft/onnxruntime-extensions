@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 // spaCy/Thinc-compatible tokenization and feature extraction (MIT).
 
-#include "frontend.h"
+#include "pos_tokenizer.h"
 
 #include <algorithm>
 #include <array>
@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include "op_def_struct.h"
 
-namespace ort_extensions::english_g2p {
+namespace ort_extensions::g2p::english {
 namespace {
 
 uint64_t HashBytes(std::string_view input) {
@@ -77,10 +77,10 @@ Text WordShape(View text, const Unicode& unicode) {
 
 }  // namespace
 
-Frontend::Frontend(const std::filesystem::path& directory, const Unicode& unicode)
-    : Frontend(unicode, G2PUtils::LoadJson(directory / "tokenizer.json")) {}
+POSTokenizer::POSTokenizer(const std::filesystem::path& directory, const Unicode& unicode)
+    : POSTokenizer(unicode, G2PUtils::LoadJson(directory / "tokenizer.json")) {}
 
-Frontend::Frontend(const Unicode& unicode, const Json& config)
+POSTokenizer::POSTokenizer(const Unicode& unicode, const Json& config)
     : unicode_(unicode),
       prefix_(config.at("prefix").get<std::string>()),
       suffix_(config.at("suffix").get<std::string>()),
@@ -132,7 +132,7 @@ Frontend::Frontend(const Unicode& unicode, const Json& config)
                                           ? std::nullopt
                                           : std::optional<Text>{G2PUtils::FromUtf8(norm.get<std::string>())}});
     }
-    auto split = Tokenize(G2PUtils::FromUtf8(entry.key()), false);
+    auto split = SplitOnWhitespace(G2PUtils::FromUtf8(entry.key()), false);
     if (split.empty()) continue;
     Exception rule;
     for (const auto& token : split) rule.pattern.push_back(token.text);
@@ -140,7 +140,7 @@ Frontend::Frontend(const Unicode& unicode, const Json& config)
   }
 }
 
-void Frontend::Emit(std::vector<LexicalToken>& tokens, View text, const Text* norm) const {
+void POSTokenizer::Emit(std::vector<SpacyToken>& tokens, View text, const Text* norm) const {
   if (norm) {
     tokens.push_back({Text(text), *norm, {}, {}});
     return;
@@ -149,11 +149,11 @@ void Frontend::Emit(std::vector<LexicalToken>& tokens, View text, const Text* no
   tokens.push_back({Text(text), found == norms_.end() ? unicode_.Lower(text) : found->second, {}, {}});
 }
 
-void Frontend::EmitRule(std::vector<LexicalToken>& tokens, const RuleToken& rule) const {
+void POSTokenizer::EmitRule(std::vector<SpacyToken>& tokens, const RuleToken& rule) const {
   Emit(tokens, rule.text, rule.norm ? &*rule.norm : nullptr);
 }
 
-void Frontend::Segment(std::vector<LexicalToken>& tokens, Utf8Text span, bool special_cases) const {
+void POSTokenizer::SplitAffixes(std::vector<SpacyToken>& tokens, Utf8Text span, bool special_cases) const {
   // Rule keys are short, so skipping longer spans keeps each affix step independent of the span length.
   const auto has_rule = [&](std::string_view value) {
     return special_cases && value.size() <= longest_rule_ && rules_.find(std::string(value)) != rules_.end();
@@ -206,21 +206,20 @@ void Frontend::Segment(std::vector<LexicalToken>& tokens, Utf8Text span, bool sp
 // Equivalent to suffix_.Find(value) for spaCy's suffix patterns: every alternative matches at most a few code points
 // except `\.\.+$`, which also matches the tail of any longer match. Searching only the tail, and widening the window
 // only while the match reaches its start, keeps runs of punctuation linear instead of rescanning the span per suffix.
-std::optional<g2p::RegexMatch> Frontend::FindSuffix(const Utf8Text& value) const {
-  const auto bytes = value.View();
-  size_t start = bytes.size(), stepped = 0;
+std::optional<RegexMatch> POSTokenizer::FindSuffix(const Utf8Text& value) const {
+  size_t start = value.size(), stepped = 0;
   for (size_t window = 16;; window *= 2) {
     for (; start && stepped < window; ++stepped) {
       do --start;
-      while (start && (static_cast<uint8_t>(bytes[start]) & 0xc0) == 0x80);
+      while (start && !value.IsBoundary(start));
     }
     auto match = suffix_.Find(value, start);
     if (!match || match->begin != start || !start) return match;
   }
 }
 
-std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) const {
-  std::vector<LexicalToken> tokens;
+std::vector<SpacyToken> POSTokenizer::SplitOnWhitespace(View text, bool special_cases) const {
+  std::vector<SpacyToken> tokens;
   size_t offset = 0;
   while (offset < text.size()) {
     size_t start = offset++;
@@ -232,13 +231,13 @@ std::vector<LexicalToken> Frontend::Tokenize(View text, bool special_cases) cons
     }
     if (offset > start) {
       const auto span = G2PUtils::ToUtf8(text.substr(start, offset - start));
-      Segment(tokens, Utf8Text(span), special_cases);
+      SplitAffixes(tokens, Utf8Text(span), special_cases);
     }
   }
   return tokens;
 }
 
-void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
+void POSTokenizer::ApplyMultiTokenRules(std::vector<SpacyToken>& tokens) const {
   struct Match {
     size_t begin, end;
   };
@@ -262,7 +261,7 @@ void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
     if (!occupied[match.begin] && !occupied[match.end - 1]) selected.emplace(match.begin, match.end);
     std::fill(occupied.begin() + match.begin, occupied.begin() + match.end, true);
   }
-  std::vector<LexicalToken> result;
+  std::vector<SpacyToken> result;
   for (size_t i = 0; i < tokens.size();) {
     const auto found = selected.find(i);
     if (found == selected.end()) {
@@ -292,13 +291,13 @@ void Frontend::Regroup(std::vector<LexicalToken>& tokens) const {
   tokens = std::move(result);
 }
 
-uint64_t Frontend::StringId(View value) const {
+uint64_t POSTokenizer::StringId(View value) const {
   if (value.empty()) return 0;
   const auto reserved = symbols_.find(Text(value));
   return reserved == symbols_.end() ? HashBytes(G2PUtils::ToUtf8(value)) : reserved->second;
 }
 
-std::vector<int64_t> Frontend::Features(const std::vector<LexicalToken>& tokens) const {
+std::vector<int64_t> POSTokenizer::ToPOSFeatures(const std::vector<SpacyToken>& tokens) const {
   std::vector<int64_t> result;
   result.reserve(tokens.size() * 24);
   for (const auto& token : tokens) {
@@ -321,16 +320,16 @@ std::vector<int64_t> Frontend::Features(const std::vector<LexicalToken>& tokens)
   return result;
 }
 
-std::vector<LexicalToken> Frontend::PreparePOSFeatures(View text) const {
-  auto tokens = Tokenize(text, true);
-  Regroup(tokens);
+std::vector<SpacyToken> POSTokenizer::ToTokens(View text) const {
+  auto tokens = SplitOnWhitespace(text, true);
+  ApplyMultiTokenRules(tokens);
   return tokens;
 }
 
-OrtxStatus Frontend::ApplyTags(std::vector<LexicalToken>& tokens, const ortc::Tensor<float>& scores) const {
+OrtxStatus POSTokenizer::ApplyTags(std::vector<SpacyToken>& tokens, const ortc::Tensor<float>& scores) const {
   const std::vector<int64_t> shape{static_cast<int64_t>(tokens.size()), 50};
   if ((!scores && !tokens.empty()) || (scores && scores.Shape() != shape)) {
-    return {kOrtxErrorInvalidArgument, "English G2P: POS scores must have shape [prepared token count, 50]"};
+    return {kOrtxErrorInvalidArgument, "English G2P: POS scores must have shape [token count, 50]"};
   }
   if (tokens.empty()) return {};
   const float* data = scores.Data();
@@ -344,4 +343,4 @@ OrtxStatus Frontend::ApplyTags(std::vector<LexicalToken>& tokens, const ortc::Te
   return {};
 }
 
-}  // namespace ort_extensions::english_g2p
+}  // namespace ort_extensions::g2p::english

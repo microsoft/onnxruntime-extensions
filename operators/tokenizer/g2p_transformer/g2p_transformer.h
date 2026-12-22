@@ -3,36 +3,29 @@
 
 #pragma once
 
-#include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
 
-#include "ext_status.h"
-
-namespace Ort::Custom {
-template <typename T>
-class Tensor;
-}
+// For POSTagger, part of G2PTokenizer's public API. Operator sources do not have shared/api on their include path.
+#include "../../../shared/api/g2p_tokenizer.h"
 
 namespace ort_extensions {
 
-// Language-specific grapheme-to-phoneme conversion around a host-run POS model.
-// Like the other tokenizers, implementations report invalid input through OrtxStatus. They throw only for corrupt
-// resources and internal failures, which G2PTokenizer converts to OrtxStatus. text is valid UTF-8 (G2PTokenizer
-// checks it).
+// Language-specific grapheme-to-phoneme conversion. Like the other tokenizers, implementations report invalid input
+// through OrtxStatus. They throw only for corrupt resources and internal failures, which G2PTokenizer converts to
+// OrtxStatus. text is valid UTF-8 (G2PTokenizer checks it).
 class G2PTransformer {
  public:
-  struct PreparedInput {
-    virtual ~PreparedInput() = default;
-  };
-
   virtual ~G2PTransformer() = default;
-  virtual OrtxStatus PreparePOSFeatures(std::string_view text, std::unique_ptr<PreparedInput>& prepared,
-                                        Ort::Custom::Tensor<int64_t>& pos_features) const = 0;
-  // phonemes receives the string consumed by the model's vocabulary lookup.
-  virtual OrtxStatus Compute(const PreparedInput& prepared, const Ort::Custom::Tensor<float>& pos_scores,
-                             std::string& phonemes) const = 0;
+  // phonemes receives the string that the model's vocabulary lookup maps to IDs.
+  virtual OrtxStatus Phonemize(std::string_view text, std::string& phonemes) const = 0;
 };
+
+// Creates the transformer for locale (en-US or en-GB, case-insensitive). Languages whose G2P uses POS tags require
+// pos_tagger; the others ignore it. Throws for missing or corrupt resources.
+OrtxStatus CreateG2PTransformer(std::string_view locale, const std::filesystem::path& resources, POSTagger pos_tagger,
+                                std::unique_ptr<G2PTransformer>& transformer);
 
 }  // namespace ort_extensions
