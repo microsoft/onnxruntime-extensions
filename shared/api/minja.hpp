@@ -2319,10 +2319,15 @@ namespace minja
           auto count = int64_t{-1};
           if (vargs.args.size() == 3)
           {
-            // get<int64_t>() would silently truncate a float, which Python rejects.
-            if (!vargs.args[2].is_number_integer())
-              throw std::runtime_error("replace count must be an integer: " + vargs.args[2].dump());
-            count = vargs.args[2].get<int64_t>();
+            // get<int64_t>() would silently truncate a float, which Python rejects. A boolean is an
+            // integer in Python (True is 1, False is 0) but is not one to is_number_integer().
+            const auto &count_arg = vargs.args[2];
+            if (count_arg.is_boolean())
+              count = count_arg.get<bool>() ? 1 : 0;
+            else if (count_arg.is_number_integer())
+              count = count_arg.get<int64_t>();
+            else
+              throw std::runtime_error("replace count must be an integer: " + count_arg.dump());
           }
           return Value(replace(str, before, after, count));
         }

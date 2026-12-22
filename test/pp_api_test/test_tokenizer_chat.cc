@@ -2872,6 +2872,11 @@ TEST(OrtxTokenizerTest, MinjaStringReplaceMethod) {
                             "{{ 'a-b-c'.replace('-', '+', 1) }}|{{ 'a-b-c'.replace('-', '+', 0) }}|"
                             "{{ 'a-b-c'.replace('-', '+', -1) }}|{{ 'a-b-c'.replace('-', '+', 9) }}"),
             "a+b-c|a-b-c|a+b+c|a+b+c");
+  // A boolean count is the integer Python takes it for: true replaces one match, false none.
+  EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
+                            "{{ 'a-b-c'.replace('-', '+', true) }}|{{ 'a-b-c'.replace('-', '+', false) }}|"
+                            "{{ 'a-b-c'.replace('-', '+', 1 == 1) }}"),
+            "a+b-c|a-b-c|a+b-c");
   // An empty search string matches at every character boundary; a multi-byte character stays whole.
   EXPECT_EQ(RenderMinjaExpr(tokenizer.get(),
                             "{{ 'ab'.replace('', '-') }}|{{ 'ab'.replace('', '-', 2) }}|"
