@@ -3,11 +3,12 @@
 `G2PTokenizer` converts English text (`en-US` or `en-GB`) into Kokoro input IDs.
 It is a C++ port of [Misaki](https://github.com/hexgrad/misaki) at
 `e820629b96334db28227df37f280e4836d46fadb`, configured the way Kokoro uses it.
-Misaki's spaCy POS tagger is a small neural network, so the host runs it between
-the two Extensions calls:
+Misaki's spaCy POS tagger is a small neural network. Extensions does not run
+models, so the host passes `Init` a function that runs `tagger.onnx`, and
+`Compute` calls it:
 
 ```text
-PreparePOSFeatures -> host runs tagger.onnx -> Compute
+Compute: text -> spaCy tokens and tagger features -> host runs tagger.onnx -> tags -> phonemes -> input IDs
 ```
 
 Extensions does not create an ORT session, download files, or need Python.
@@ -33,29 +34,28 @@ Kokoro checkpoint's `config.json`, which supplies `vocab`, `n_token`, and
 `plbert.max_position_embeddings`.
 
 ```cpp
+auto pos_tagger = [&](const ortc::Tensor<int64_t>& features, ortc::Tensor<float>& scores) -> OrtxStatus {
+  // Run tagger.onnx on features (int64[N, 6, 4]), allocate scores with its output's shape (float32[N, 50]),
+  // and copy the output in.
+  return {};
+};
+
 ort_extensions::G2PTokenizer tokenizer;
-auto status = tokenizer.Init("en-US", resource_directory, model_config_path);
+auto status = tokenizer.Init("en-US", resource_directory, model_config_path, pos_tagger);
 
-ort_extensions::G2PPreparedInput prepared;
-ortc::Tensor<int64_t> features(&ort_extensions::CppAllocator::Instance());
-status = tokenizer.PreparePOSFeatures("The apple and the banana.", prepared, features);
-
-// Run tagger.onnx on features (int64[N, 6, 4]) to get CPU-readable scores (float32[N, 50]).
-ortc::Tensor<float> scores({features.Shape()[0], 50}, score_data);
 ortc::Tensor<int64_t> input_ids(&ort_extensions::CppAllocator::Instance());
-status = tokenizer.Compute(prepared, scores, input_ids);  // int64[1, M + 2]
+status = tokenizer.Compute("The apple and the banana.", input_ids);  // int64[1, M + 2]
 ```
 
-- Output tensors must be unallocated. On failure, discard them.
-- For empty text, features have shape `[0, 6, 4]`. Skip inference and pass an
-  unallocated or `[0, 50]` scores tensor; the IDs are `{0, 0}`.
-- `Compute` rejects missing or moved-from prepared input, input from another
-  tokenizer, and input prepared before a later successful `Init`. A failed `Init`
-  keeps the previous initialization.
-- Prepared input is immutable during `Compute`, so requests can run concurrently.
-  `Init` can also run concurrently with them: each call keeps the
-  initialization it started with, and input prepared before a later successful
-  `Init` is rejected as above.
+- English requires the tagger; `Init` without one fails with
+  `kOrtxErrorInvalidArgument`. A failed `Init` keeps the previous
+  initialization.
+- `Compute` calls the tagger once per request, possibly from several threads at
+  once, so it must be thread-safe and outlive the tokenizer. An error the tagger
+  returns or throws is returned from `Compute`. `Init` must not run concurrently
+  with `Compute`.
+- The output tensor must be unallocated. On failure, discard it.
+- Empty text skips the tagger; the IDs are `{0, 0}`.
 - More than 510 mapped IDs is an error; there is no chunking or truncation.
 
 ## Kokoro behavior
@@ -104,15 +104,20 @@ pinned patterns need. A pattern that exceeds either limit fails the request with
 
 ## Components
 
-- `shared/api/g2p_tokenizer.*`: public wrapper and locale selection.
-- `shared/api/g2p_vocab_lookup.*`: Kokoro vocabulary lookup.
-- `operators/tokenizer/g2p_transformer/`: `G2PTransformer` interface and the
-  English implementation (`frontend` for spaCy tokenization and POS features,
-  `pronunciation` for dictionaries, numbers, and stress).
+- `shared/api/g2p_tokenizer.*`: public wrapper and the `POSTagger` function type.
+- `shared/api/g2p_vocab_lookup.*`: Kokoro vocabulary lookup (`ToVocabInputIds`).
+- `operators/tokenizer/g2p_transformer/`:
+  - `g2p_transformer.*`: the `G2PTransformer` interface (`Phonemize`) and
+    `CreateG2PTransformer`, which picks the language for a locale.
+  - `g2p_transformer_english.cc`: the English pipeline, in Misaki's order.
+  - `pos_tokenizer.*`: spaCy tokenization, tagger features, and tags.
+  - `pronunciation.*`: dictionaries, numbers, and stress.
+  - `g2p_utils.*`: UTF-8, Python string semantics, regexes, and JSON loading.
 
 ## Tests
 
-`ocos_test` covers the vocabulary lookup and runs in CI without resources.
+`ocos_test` covers the vocabulary lookup and the missing-tagger check, and runs
+in CI without resources.
 
 `g2p_english_test` needs the deployed resources in `test/data/g2p_english` and
 is configured only when they exist. It checks:
@@ -120,8 +125,9 @@ is configured only when they exist. It checks:
 - Every tokenizer exception in the deployed `tokenizer.json`.
 - `test/data/g2p_english_cases/sentences.json`: one reference case per line with
   its POS tags, the 24 feature hashes per token, and the expected US and UK
-  Kokoro phonemes. These were recorded from Misaki without eSpeak. The tags are
-  passed as one-hot scores, so no model runs.
+  Kokoro phonemes. These were recorded from Misaki without eSpeak. A test tagger
+  checks the features and returns one-hot scores for the recorded tags, so no
+  model runs.
 - The fixed Misaki bugs above, and long affix runs against spaCy's tokens.
 
 ```powershell

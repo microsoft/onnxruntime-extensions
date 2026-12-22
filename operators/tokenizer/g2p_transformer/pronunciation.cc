@@ -5,9 +5,8 @@
 #include "pronunciation.h"
 
 #include <array>
-#include <limits>
 
-namespace ort_extensions::english_g2p {
+namespace ort_extensions::g2p::english {
 namespace {
 
 constexpr char32_t Primary = U'\u02c8', Secondary = U'\u02cc';
@@ -47,7 +46,7 @@ int Small(View digits) {
   return value;
 }
 bool Numeric(View value, bool head) {
-  if (value.find_first_of(U"0123456789") == View::npos) return false;
+  if (std::none_of(value.begin(), value.end(), G2PUtils::IsAsciiDigit)) return false;
   for (View suffix : {U"ing", U"'d", U"ed", U"'s", U"st", U"nd", U"rd", U"th", U"s"}) {
     if (G2PUtils::EndsWith(value, suffix)) {
       value = value.substr(0, value.size() - suffix.size());
@@ -55,7 +54,8 @@ bool Numeric(View value, bool head) {
     }
   }
   for (size_t i = 0; i < value.size(); ++i) {
-    if (!G2PUtils::Has(U"0123456789,.", value[i]) && !(head && !i && value[i] == U'-')) return false;
+    const auto c = value[i];
+    if (!G2PUtils::IsAsciiDigit(c) && c != U',' && c != U'.' && !(head && !i && c == U'-')) return false;
   }
   return true;
 }
@@ -76,6 +76,10 @@ std::vector<Text> SpokenWords(View text) {
 }
 
 }  // namespace
+
+bool IsTo(View word, View tag) {
+  return word == U"to" || word == U"To" || (word == U"TO" && (tag == U"TO" || tag == U"IN"));
+}
 
 std::optional<Text> Stress(std::optional<Text> phonemes, std::optional<double> stress) {
   if (!phonemes || !stress) return phonemes;
@@ -170,7 +174,7 @@ bool Pronouncer::Known(View word) const {
   return word.substr(1) == unicode_.Upper(word.substr(1));
 }
 
-Pronunciation Pronouncer::Letters(View word) const {
+std::optional<Text> Pronouncer::Letters(View word) const {
   Text value;
   for (auto c : word) {
     if (!unicode_.Alpha(c)) continue;
@@ -183,10 +187,11 @@ Pronunciation Pronouncer::Letters(View word) const {
   value = *Stress(value, 0);
   const auto last = value.rfind(Secondary);
   if (last != Text::npos) value[last] = Primary;
-  return {value, 3};
+  return value;
 }
 
-Pronunciation Pronouncer::Lookup(Text word, Text tag, std::optional<double> stress, const Context* context) const {
+std::optional<Text> Pronouncer::Lookup(Text word, Text tag, std::optional<double> stress,
+                                       const Context* context) const {
   bool proper = false;
   if (word == unicode_.Upper(word) && !gold_.count(word)) {
     word = unicode_.Lower(word);
@@ -194,12 +199,10 @@ Pronunciation Pronouncer::Lookup(Text word, Text tag, std::optional<double> stre
   }
   const Entry* entry = nullptr;
   auto found = gold_.find(word);
-  int rating = 4;
   if (found != gold_.end()) entry = &found->second;
   if ((!entry || std::holds_alternative<std::monostate>(*entry)) && !proper) {
     found = silver_.find(word);
     entry = found == silver_.end() ? nullptr : &found->second;
-    rating = 3;
   }
   std::optional<Text> value;
   if (entry) {
@@ -214,15 +217,12 @@ Pronunciation Pronouncer::Lookup(Text word, Text tag, std::optional<double> stre
       value = *phonemes;
     }
   }
-  if (!value || (proper && !G2PUtils::Has(*value, Primary))) {
-    const auto letters = Letters(word);
-    if (letters.phonemes) return letters;
-    return {Stress({}, stress), letters.rating};
-  }
-  return {Stress(value, stress), rating};
+  if (!value || (proper && !G2PUtils::Has(*value, Primary))) return Letters(word);
+  return Stress(value, stress);
 }
 
-Pronunciation Pronouncer::Special(View word, View tag, std::optional<double> stress, const Context& context) const {
+std::optional<Text> Pronouncer::Special(View word, View tag, std::optional<double> stress,
+                                        const Context& context) const {
   if (tag == U"ADD" && (word == U"." || word == U"/")) {
     return Lookup(word == U"." ? U"dot" : U"slash", U"", -0.5, &context);
   }
@@ -238,29 +238,29 @@ Pronunciation Pronouncer::Special(View word, View tag, std::optional<double> str
     const auto parts = G2PUtils::Split(word, U'.');
     if (std::all_of(parts.begin(), parts.end(), [](const auto& part) { return part.size() < 3; })) return Letters(word);
   }
-  if (word == U"a" || word == U"A") return {tag == U"DT" ? U"\u0250" : U"\u02c8A", 4};
+  if (word == U"a" || word == U"A") return Text(tag == U"DT" ? U"\u0250" : U"\u02c8A");
   if (word == U"am" || word == U"Am" || word == U"AM") {
     if (G2PUtils::StartsWith(tag, U"NN")) return Letters(word);
     if (!context.following_vowel.has_value() || word != U"am" || (stress && *stress > 0)) {
-      return {RequiredGoldWord(U"am"), 4};
+      return RequiredGoldWord(U"am");
     }
-    return {U"\u0250m", 4};
+    return Text(U"\u0250m");
   }
   if (word == U"an" || word == U"An" || word == U"AN") {
     if (word == U"AN" && G2PUtils::StartsWith(tag, U"NN")) return Letters(word);
-    return {U"\u0250n", 4};
+    return Text(U"\u0250n");
   }
-  if (word == U"I" && tag == U"PRP") return {U"\u02ccI", 4};
-  if ((word == U"by" || word == U"By" || word == U"BY") && Parent(tag) == U"ADV") return {U"b\u02c8I", 4};
-  if (word == U"to" || word == U"To" || (word == U"TO" && (tag == U"TO" || tag == U"IN"))) {
-    if (!context.following_vowel.has_value()) return {RequiredGoldWord(U"to"), 4};
-    return {*context.following_vowel ? U"t\u028a" : U"t\u0259", 4};
+  if (word == U"I" && tag == U"PRP") return Text(U"\u02ccI");
+  if ((word == U"by" || word == U"By" || word == U"BY") && Parent(tag) == U"ADV") return Text(U"b\u02c8I");
+  if (IsTo(word, tag)) {
+    if (!context.following_vowel.has_value()) return RequiredGoldWord(U"to");
+    return Text(*context.following_vowel ? U"t\u028a" : U"t\u0259");
   }
   if (word == U"in" || word == U"In" || (word == U"IN" && tag != U"NNP")) {
-    return {(!context.following_vowel.has_value() || tag != U"IN" ? Text(U"\u02c8") : Text{}) + U"\u026an", 4};
+    return (!context.following_vowel.has_value() || tag != U"IN" ? Text(U"\u02c8") : Text{}) + U"\u026an";
   }
   if (word == U"the" || word == U"The" || (word == U"THE" && tag == U"DT")) {
-    return {context.following_vowel.value_or(false) ? U"\u00f0i" : U"\u00f0\u0259", 4};
+    return Text(context.following_vowel.value_or(false) ? U"\u00f0i" : U"\u00f0\u0259");
   }
   if (tag == U"IN" && (unicode_.Lower(word) == U"vs" || unicode_.Lower(word) == U"vs.")) {
     return Lookup(U"versus", U"", {}, &context);
@@ -271,20 +271,20 @@ Pronunciation Pronouncer::Special(View word, View tag, std::optional<double> str
     const auto* variants = found == gold_.end() ? nullptr : std::get_if<Variants>(&found->second);
     const auto* value = variants ? FindVariant(*variants, key) : nullptr;
     if (!value || !*value) throw std::runtime_error("English G2P: missing required 'used' pronunciation");
-    return {*value, 4};
+    return *value;
   }
   return {};
 }
 
-std::optional<Text> Pronouncer::Inflect(std::optional<Text> base, int suffix) const {
+std::optional<Text> Pronouncer::Inflect(std::optional<Text> base, Suffix suffix) const {
   if (!base || base->empty()) return {};
   const auto last = base->back();
-  if (suffix == 0) {
+  if (suffix == Suffix_S) {
     if (G2PUtils::Has(U"ptkf\u03b8", last)) return *base + U"s";
     if (G2PUtils::Has(U"sz\u0283\u0292\u02a7\u02a4", last)) return *base + (british_ ? U"\u026az" : U"\u1d7bz");
     return *base + U"z";
   }
-  if (suffix == 1) {
+  if (suffix == Suffix_Ed) {
     if (G2PUtils::Has(U"pkf\u03b8\u0283s\u02a7", last)) return *base + U"t";
     if (last == U'd') return *base + (british_ ? U"\u026ad" : U"\u1d7bd");
     if (last != U't') return *base + U"d";
@@ -299,11 +299,11 @@ std::optional<Text> Pronouncer::Inflect(std::optional<Text> base, int suffix) co
   return *base + U"\u026a\u014b";
 }
 
-Pronunciation Pronouncer::Stem(View word, View tag, std::optional<double> stress, const Context* context,
-                               int suffix) const {
+std::optional<Text> Pronouncer::Stem(View word, View tag, std::optional<double> stress, const Context* context,
+                                     Suffix suffix) const {
   const auto n = word.size();
   Text root;
-  if (suffix == 0) {
+  if (suffix == Suffix_S) {
     if (n < 3 || !G2PUtils::EndsWith(word, U"s")) return {};
     if (!G2PUtils::EndsWith(word, U"ss") && Known(word.substr(0, n - 1)))
       root = word.substr(0, n - 1);
@@ -315,7 +315,7 @@ Pronunciation Pronouncer::Stem(View word, View tag, std::optional<double> stress
       root = Text(word.substr(0, n - 3)) + U"y";
     else
       return {};
-  } else if (suffix == 1) {
+  } else if (suffix == Suffix_Ed) {
     if (n < 4 || !G2PUtils::EndsWith(word, U"d")) return {};
     if (!G2PUtils::EndsWith(word, U"dd") && Known(word.substr(0, n - 1)))
       root = word.substr(0, n - 1);
@@ -338,22 +338,21 @@ Pronunciation Pronouncer::Stem(View word, View tag, std::optional<double> stress
     else
       return {};
   }
-  auto result = Lookup(root, Text(tag), stress, context);
-  result.phonemes = Inflect(result.phonemes, suffix);
-  return result;
+  return Inflect(Lookup(root, Text(tag), stress, context), suffix);
 }
 
-Pronunciation Pronouncer::Word(Text word, View tag, std::optional<double> stress, const Context& context) const {
+std::optional<Text> Pronouncer::Word(Text word, View tag, std::optional<double> stress, const Context& context) const {
   auto result = Special(word, tag, stress, context);
-  if (result.phonemes) return result;
+  if (result) return result;
   const auto lower = unicode_.Lower(word);
   if (word.size() > 1 && unicode_.AllAlpha(G2PUtils::Replace(word, U"'", U"")) && word != lower &&
       (tag != U"NNP" || word.size() > 7) && !gold_.count(word) && !silver_.count(word) &&
       (word == unicode_.Upper(word) || word.substr(1) == unicode_.Lower(word.substr(1)))) {
     bool known = gold_.count(lower) || silver_.count(lower);
-    for (int suffix = 0; suffix < 3 && !known; ++suffix) {
+    for (const auto suffix : {Suffix_S, Suffix_Ed, Suffix_Ing}) {
+      if (known) break;
       const auto root = Stem(lower, tag, stress, &context, suffix);
-      known = root.phonemes && !root.phonemes->empty();
+      known = root && !root->empty();
     }
     if (known) word = lower;
   }
@@ -364,9 +363,9 @@ Pronunciation Pronouncer::Word(Text word, View tag, std::optional<double> stress
   if (G2PUtils::EndsWith(word, U"'") && Known(word.substr(0, word.size() - 1))) {
     return Lookup(word.substr(0, word.size() - 1), Text(tag), stress, &context);
   }
-  for (int suffix = 0; suffix < 3; ++suffix) {
-    result = Stem(word, tag, suffix == 2 && !stress ? std::optional<double>(0.5) : stress, &context, suffix);
-    if (result.phonemes) return result;
+  for (const auto suffix : {Suffix_S, Suffix_Ed, Suffix_Ing}) {
+    result = Stem(word, tag, suffix == Suffix_Ing && !stress ? std::optional<double>(0.5) : stress, &context, suffix);
+    if (result) return result;
   }
   return {};
 }
@@ -415,63 +414,72 @@ Text Pronouncer::Year(View digits) const {
   return small_.at(high) + U" " + (!low ? Text(U"hundred") : low < 10 ? U"oh-" + small_.at(low) : small_.at(low));
 }
 
-Pronunciation Pronouncer::Number(Text word, const Token& token) const {
-  Text suffix;
-  while (!word.empty() && (G2PUtils::Has(U"abcdefghijklmnopqrstuvwxyz'", word.back()))) {
-    suffix.insert(suffix.begin(), word.back());
-    word.pop_back();
-  }
-  std::vector<Pronunciation> spoken;
-  if (G2PUtils::StartsWith(word, U"-")) {
-    spoken.push_back(Lookup(U"minus", U"", {}, nullptr));
-    word.erase(0, 1);
-  }
-  const auto units = Units(token.currency);
-  auto extend = [&](View number, bool first = true, bool words = false) {
-    const auto parts = SpokenWords(words ? Text(number) : Cardinal(number));
+// Reads a number aloud like Misaki's Lexicon.get_number. Each Read method handles one written form and appends the
+// phonemes of the spoken words.
+struct Pronouncer::NumberReader {
+  const Pronouncer& pronouncer;
+  const MisakiToken& token;
+  std::vector<std::optional<Text>> spoken;
+
+  // Misaki's extend_num: the phonemes of number words such as "twenty-one", following the token's #flags#
+  // annotation. & keeps "and", a reads a leading "one" as "a", and n joins "and" to the previous word.
+  void Say(View words, bool first = true) {
+    const auto parts = SpokenWords(words);
     for (size_t i = 0; i < parts.size(); ++i) {
       const auto& part = parts[i];
       if (part != U"and" || G2PUtils::Has(token.num_flags, U'&')) {
         if (first && !i && parts.size() > 1 && part == U"one" && G2PUtils::Has(token.num_flags, U'a')) {
-          spoken.push_back({U"\u0259", 4});
-        } else
-          spoken.push_back(Lookup(part, U"", part == U"point" ? std::optional<double>(-2) : std::nullopt, nullptr));
-      } else if (G2PUtils::Has(token.num_flags, U'n') && !spoken.empty() && spoken.back().phonemes) {
-        *spoken.back().phonemes += U"\u0259n";
+          spoken.emplace_back(U"\u0259");
+        } else {
+          spoken.push_back(
+              pronouncer.Lookup(part, U"", part == U"point" ? std::optional<double>(-2) : std::nullopt, nullptr));
+        }
+      } else if (G2PUtils::Has(token.num_flags, U'n') && !spoken.empty() && spoken.back()) {
+        *spoken.back() += U"\u0259n";
       }
     }
-  };
-  if (G2PUtils::AsciiDigits(word) && IsOrdinal(suffix))
-    extend(Ordinal(word), true, true);
-  else if (spoken.empty() && word.size() == 4 && units.first.empty() && G2PUtils::AsciiDigits(word))
-    extend(Year(word), true, true);
-  else if (!token.is_head && !G2PUtils::Has(word, U'.')) {
-    const auto digits = G2PUtils::Replace(word, U",", U"");
+  }
+  void SayCardinal(View digits, bool first = true) { Say(pronouncer.Cardinal(digits), first); }
+  void ReadDigits(View digits) {
+    for (auto c : digits) SayCardinal(Text(1, c), false);
+  }
+
+  // A number that continues the token before it, such as 0199 in 555-0199.
+  void ReadGroup(View digits) {
     if (digits.front() == U'0' || digits.size() > 3) {
-      for (auto c : digits) extend(Text(1, c), false);
+      ReadDigits(digits);
     } else if (digits.size() == 3 && !G2PUtils::EndsWith(digits, U"00")) {
-      extend(View(digits).substr(0, 1));
+      SayCardinal(digits.substr(0, 1));
       if (digits[1] == U'0') {
-        spoken.push_back(Lookup(U"O", U"", -2, nullptr));
-        extend(View(digits).substr(2), false);
-      } else
-        extend(View(digits).substr(1), false);
-    } else
-      extend(digits);
-  } else if (std::count(word.begin(), word.end(), U'.') > 1 || !token.is_head) {
+        spoken.push_back(pronouncer.Lookup(U"O", U"", -2, nullptr));
+        SayCardinal(digits.substr(2), false);
+      } else {
+        SayCardinal(digits.substr(1), false);
+      }
+    } else {
+      SayCardinal(digits);
+    }
+  }
+
+  // A number with several points, as in 1.2.3, or with one point when it continues the token before it: each part
+  // is read on its own.
+  void ReadDotted(View word) {
     bool first = true;
-    for (const auto& part : G2PUtils::Split(G2PUtils::Replace(word, U",", U""), U'.')) {
+    for (const auto& part : G2PUtils::Split(G2PUtils::Replace(Text(word), U",", U""), U'.')) {
       if (!part.empty()) {
-        if (part[0] == U'0' || (part.size() != 2 && part.find_first_not_of(U'0', 1) != Text::npos)) {
-          for (auto c : part) extend(Text(1, c), false);
-        } else
-          extend(part, first);
+        if (part[0] == U'0' || (part.size() != 2 && part.find_first_not_of(U'0', 1) != Text::npos))
+          ReadDigits(part);
+        else
+          SayCardinal(part, first);
       }
       first = false;
     }
-  } else if (!units.first.empty() && CurrencyAmount(word)) {
+  }
+
+  // An amount after a currency symbol: $5.25 is "five dollars and twenty-five cents".
+  void ReadCurrency(View word, const std::pair<Text, Text>& units) {
     std::vector<std::pair<Text, Text>> quantities;
-    const auto parts = G2PUtils::Split(G2PUtils::Replace(word, U",", U""), U'.');
+    const auto parts = G2PUtils::Split(G2PUtils::Replace(Text(word), U",", U""), U'.');
     for (size_t i = 0; i < parts.size() && i < 2; ++i) {
       quantities.emplace_back(parts[i].empty() ? U"0" : Integer(parts[i]), i ? units.second : units.first);
     }
@@ -482,72 +490,91 @@ Pronunciation Pronouncer::Number(Text word, const Token& token) const {
         quantities.erase(quantities.begin());
     }
     for (size_t i = 0; i < quantities.size(); ++i) {
-      if (i) spoken.push_back(Lookup(U"and", U"", {}, nullptr));
+      if (i) spoken.push_back(pronouncer.Lookup(U"and", U"", {}, nullptr));
       const auto& [number, unit] = quantities[i];
-      extend(number, !i);
-      spoken.push_back(number != U"1" && unit != U"pence" ? Stem(unit + U"s", U"", {}, nullptr, 0)
-                                                          : Lookup(unit, U"", {}, nullptr));
+      SayCardinal(number, !i);
+      spoken.push_back(number != U"1" && unit != U"pence" ? pronouncer.Stem(unit + U"s", U"", {}, nullptr, Suffix_S)
+                                                          : pronouncer.Lookup(unit, U"", {}, nullptr));
     }
-  } else {
-    word = G2PUtils::Replace(word, U",", U"");
-    if (!G2PUtils::Has(word, U'.'))
-      extend(IsOrdinal(suffix) ? Ordinal(word) : Cardinal(word), true, true);
-    else if (word.front() == U'.') {
-      std::vector<Text> parts{U"point"};
-      for (auto c : View(word).substr(1)) parts.push_back(Cardinal(Text(1, c)));
-      Text phrase;
-      for (const auto& part : parts) {
-        if (!phrase.empty()) phrase += U' ';
-        phrase += part;
-      }
-      extend(phrase, true, true);
+  }
+
+  // A whole number (an ordinal when suffix is st, nd, rd, or th) or a decimal.
+  void ReadDecimal(View number, View suffix) {
+    if (!G2PUtils::Has(number, U'.')) {
+      Say(IsOrdinal(suffix) ? pronouncer.Ordinal(number) : pronouncer.Cardinal(number));
+    } else if (number.front() == U'.') {
+      Text phrase = U"point";
+      for (auto c : number.substr(1)) phrase += U" " + pronouncer.Cardinal(Text(1, c));
+      Say(phrase);
     } else {
       // Read the written digits exactly. Misaki converts to float, which drops digits past double precision.
-      const auto point = word.find(U'.');
-      auto fraction = word.substr(point + 1);
+      const auto point = number.find(U'.');
+      Text fraction(number.substr(point + 1));
       while (!fraction.empty() && fraction.back() == U'0') fraction.pop_back();
-      Text phrase = Cardinal(View(word).substr(0, point));
+      Text phrase = pronouncer.Cardinal(number.substr(0, point));
       if (!fraction.empty()) {
         phrase += U" point";
-        for (auto c : fraction) phrase += U" " + Cardinal(Text(1, c));
+        for (auto c : fraction) phrase += U" " + pronouncer.Cardinal(Text(1, c));
       }
-      extend(phrase, true, true);
+      Say(phrase);
     }
   }
-  if (spoken.empty()) throw std::runtime_error("English G2P: number expansion produced no words");
-  Text result;
-  int rating = std::numeric_limits<int>::max();
-  for (size_t i = 0; i < spoken.size(); ++i) {
-    if (!spoken[i].phonemes || !spoken[i].rating)
-      throw std::runtime_error("English G2P: unresolved number-word pronunciation");
-    if (i) result += U' ';
-    result += *spoken[i].phonemes;
-    rating = std::min(rating, *spoken[i].rating);
+};
+
+std::optional<Text> Pronouncer::Number(Text word, const MisakiToken& token) const {
+  Text suffix;
+  while (!word.empty() && (G2PUtils::Has(U"abcdefghijklmnopqrstuvwxyz'", word.back()))) {
+    suffix.insert(suffix.begin(), word.back());
+    word.pop_back();
   }
-  if (suffix == U"s" || suffix == U"'s") return {Inflect(result, 0), rating};
-  if (suffix == U"ed" || suffix == U"'d") return {Inflect(result, 1), rating};
-  if (suffix == U"ing") return {Inflect(result, 2), rating};
-  return {result, rating};
+  NumberReader reader{*this, token, {}};
+  if (G2PUtils::StartsWith(word, U"-")) {
+    reader.spoken.push_back(Lookup(U"minus", U"", {}, nullptr));
+    word.erase(0, 1);
+  }
+  const auto units = Units(token.currency);
+  if (G2PUtils::AsciiDigits(word) && IsOrdinal(suffix))
+    reader.Say(Ordinal(word));
+  else if (reader.spoken.empty() && word.size() == 4 && units.first.empty() && G2PUtils::AsciiDigits(word))
+    reader.Say(Year(word));
+  else if (!token.is_head && !G2PUtils::Has(word, U'.'))
+    reader.ReadGroup(G2PUtils::Replace(word, U",", U""));
+  else if (std::count(word.begin(), word.end(), U'.') > 1 || !token.is_head)
+    reader.ReadDotted(word);
+  else if (!units.first.empty() && CurrencyAmount(word))
+    reader.ReadCurrency(word, units);
+  else
+    reader.ReadDecimal(G2PUtils::Replace(word, U",", U""), suffix);
+  if (reader.spoken.empty()) throw std::runtime_error("English G2P: number expansion produced no words");
+  Text result;
+  for (size_t i = 0; i < reader.spoken.size(); ++i) {
+    if (!reader.spoken[i]) throw std::runtime_error("English G2P: unresolved number-word pronunciation");
+    if (i) result += U' ';
+    result += *reader.spoken[i];
+  }
+  if (suffix == U"s" || suffix == U"'s") return Inflect(result, Suffix_S);
+  if (suffix == U"ed" || suffix == U"'d") return Inflect(result, Suffix_Ed);
+  if (suffix == U"ing") return Inflect(result, Suffix_Ing);
+  return result;
 }
 
-Pronunciation Pronouncer::operator()(const Token& token, const Context& context) const {
+std::optional<Text> Pronouncer::operator()(const MisakiToken& token, const Context& context) const {
   const auto word = unicode_.Normalize(token.alias.value_or(token.text));
   const auto lower = unicode_.Lower(word);
   const std::optional<double> emphasis =
       word == lower ? std::nullopt : std::optional<double>(word == unicode_.Upper(word) ? 2 : 0.5);
   auto result = Word(word, token.tag, emphasis, context);
-  if (result.phonemes) {
+  if (result) {
     const auto units = Units(token.currency);
     if (!units.first.empty()) {
-      const auto unit = Stem(units.first + U"s", U"", {}, nullptr, 0);
-      if (unit.phonemes) *result.phonemes += U" " + *unit.phonemes;
+      const auto unit = Stem(units.first + U"s", U"", {}, nullptr, Suffix_S);
+      if (unit) *result += U" " + *unit;
     }
   } else if (Numeric(word, token.is_head))
     result = Number(word, token);
   else
     return {};
-  result.phonemes = Stress(result.phonemes, token.stress);
-  return result;
+  return Stress(result, token.stress);
 }
 
-}  // namespace ort_extensions::english_g2p
+}  // namespace ort_extensions::g2p::english

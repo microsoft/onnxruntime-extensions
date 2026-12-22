@@ -501,9 +501,10 @@ if(OCOS_ENABLE_G2P)
   include(pcre2)
   include(utf8proc)
   set(g2p_TARGET_SRC
-    operators/tokenizer/g2p_transformer/frontend.cc
+    operators/tokenizer/g2p_transformer/g2p_transformer.cc
     operators/tokenizer/g2p_transformer/g2p_transformer_english.cc
     operators/tokenizer/g2p_transformer/g2p_utils.cc
+    operators/tokenizer/g2p_transformer/pos_tokenizer.cc
     operators/tokenizer/g2p_transformer/pronunciation.cc)
   list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
 endif()

@@ -52,10 +52,10 @@ bool G2PUtils::EndsWith(View value, View suffix) {
   return suffix.size() <= value.size() && value.substr(value.size() - suffix.size()) == suffix;
 }
 bool G2PUtils::AsciiDigits(View value) {
-  return !value.empty() && std::all_of(value.begin(), value.end(), [](auto c) { return c >= U'0' && c <= U'9'; });
+  return !value.empty() && std::all_of(value.begin(), value.end(), IsAsciiDigit);
 }
 Text G2PUtils::Replace(Text value, View before, View after) {
-  if (before.empty()) throw std::invalid_argument("English G2P: empty replacement");
+  if (before.empty()) throw std::invalid_argument("G2P: empty replacement");
   size_t pos = 0;
   while ((pos = value.find(before, pos)) != Text::npos) {
     value.replace(pos, before.size(), after);
@@ -75,13 +75,9 @@ std::vector<Text> G2PUtils::Split(View value, char32_t separator) {
   return result;
 }
 
-}  // namespace ort_extensions::g2p
-
-namespace ort_extensions::english_g2p {
-
 Unicode::Unicode(const Json& data) {
   if (data.at("version") != "15.0.0" || std::string(utf8proc_unicode_version()) != "15.0.0") {
-    throw std::invalid_argument("English G2P: resource and utf8proc Unicode versions must be 15.0.0");
+    throw std::invalid_argument("G2P: resource and utf8proc Unicode versions must be 15.0.0");
   }
   for (const auto& entry : data.at("characters")) {
     Character value;
@@ -148,7 +144,7 @@ Text Unicode::Normalize(View value) const {
       utf8proc_map(reinterpret_cast<const uint8_t*>(bytes.data()), static_cast<utf8proc_ssize_t>(bytes.size()), &mapped,
                    static_cast<utf8proc_option_t>(UTF8PROC_COMPOSE | UTF8PROC_COMPAT | UTF8PROC_STABLE));
   std::unique_ptr<uint8_t, decltype(&std::free)> owner(mapped, &std::free);
-  if (length < 0) throw std::runtime_error(std::string("English G2P: ") + utf8proc_errmsg(length));
+  if (length < 0) throw std::runtime_error(std::string("G2P: ") + utf8proc_errmsg(length));
   auto result =
       G2PUtils::FromUtf8(std::string_view(reinterpret_cast<const char*>(mapped), static_cast<size_t>(length)));
   for (auto& c : result)
@@ -173,9 +169,6 @@ std::vector<Text> Unicode::Words(View value) const {
   return result;
 }
 
-}  // namespace ort_extensions::english_g2p
-
-namespace ort_extensions::g2p {
 namespace {
 
 auto AllocateMatchData(pcre2_code* code) {
@@ -184,8 +177,6 @@ auto AllocateMatchData(pcre2_code* code) {
   if (!data) throw std::bad_alloc{};
   return data;
 }
-
-bool IsContinuation(char byte) { return (static_cast<uint8_t>(byte) & 0xc0) == 0x80; }
 
 using MatchContext = std::unique_ptr<pcre2_match_context, decltype(&pcre2_match_context_free)>;
 
@@ -235,7 +226,7 @@ std::optional<RegexMatch> Match(pcre2_code* code, pcre2_match_data* data, pcre2_
   if (count == PCRE2_ERROR_NOMATCH) return {};
   if (count == PCRE2_ERROR_MATCHLIMIT || count == PCRE2_ERROR_DEPTHLIMIT || count == PCRE2_ERROR_HEAPLIMIT)
     throw std::out_of_range("G2P: regex search exceeded its resource limit");
-  if (count < 0) throw std::runtime_error("English G2P: regex execution failed: " + std::to_string(count));
+  if (count < 0) throw std::runtime_error("G2P: regex execution failed: " + std::to_string(count));
   const auto* positions = pcre2_get_ovector_pointer(data);
   RegexMatch result{positions[0], positions[1], {}};
   for (int i = 0; i < count; ++i) {
@@ -258,7 +249,8 @@ Utf8Text::Utf8Text(std::string_view value) : value_(value) {
 bool Utf8Text::IsValid(std::string_view value) { return FindInvalidUtf8(value) == std::string_view::npos; }
 
 bool Utf8Text::IsBoundary(size_t offset) const {
-  return offset == value_.size() || (offset < value_.size() && !IsContinuation(value_[offset]));
+  // A UTF-8 character starts at any byte that is not a continuation byte (10xxxxxx).
+  return offset == value_.size() || (offset < value_.size() && (static_cast<uint8_t>(value_[offset]) & 0xc0) != 0x80);
 }
 
 Utf8Text Utf8Text::Substr(size_t begin, size_t count) const {
@@ -316,7 +308,7 @@ std::vector<RegexMatch> Regex::All(const Utf8Text& value) const {
     if (empty) {
       if (offset == value.size()) break;
       ++offset;
-      while (offset < value.size() && IsContinuation(value.View()[offset])) ++offset;
+      while (!value.IsBoundary(offset)) ++offset;
     }
   }
   return result;

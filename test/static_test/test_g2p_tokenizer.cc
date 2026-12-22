@@ -4,6 +4,7 @@
 #include "g2p_tokenizer.h"
 #include "g2p_vocab_lookup.h"
 #include "c_api_utils.hpp"
+#include "tokenizer/g2p_transformer/g2p_transformer.h"
 #include "tokenizer/g2p_transformer/g2p_utils.h"
 #include "gtest/gtest.h"
 
@@ -80,16 +81,20 @@ TEST(G2PRegex, PathologicalSearchesFailInsteadOfRunningUnbounded) {
 
 TEST(G2PTokenizer, UninitializedComputeReportsErrorWithoutAllocatingOutput) {
   G2PTokenizer tokenizer;
-  G2PPreparedInput prepared;
-  ortc::Tensor<int64_t> features(&CppAllocator::Instance());
-  EXPECT_EQ(tokenizer.PreparePOSFeatures("The apple.", prepared, features).Code(), kOrtxErrorInvalidArgument);
-  EXPECT_FALSE(features);
-  ortc::Tensor<float> scores(&CppAllocator::Instance());
   ortc::Tensor<int64_t> output(&CppAllocator::Instance());
-  const auto status = tokenizer.Compute(prepared, scores, output);
+  const auto status = tokenizer.Compute("The apple.", output);
   EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
   EXPECT_STRNE(status.Message(), "");
   EXPECT_FALSE(output);
+}
+
+TEST(G2PTokenizer, EnglishRequiresAPOSTagger) {
+  // Checked before any resource is read, so this needs no deployed resources.
+  std::unique_ptr<G2PTransformer> transformer;
+  const auto status = CreateG2PTransformer("en-US", "missing-resources", {}, transformer);
+  EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
+  EXPECT_STRNE(status.Message(), "");
+  EXPECT_FALSE(transformer);
 }
 
 TEST_F(G2PVocabLookupTest, MapsUnicodeSparseIdsAndFiltersOnlyUnknownSymbols) {
@@ -99,13 +104,13 @@ TEST_F(G2PVocabLookupTest, MapsUnicodeSparseIdsAndFiltersOnlyUnknownSymbols) {
   auto status = lookup.Init(config_);
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   ortc::Tensor<int64_t> output(&CppAllocator::Instance());
-  status = lookup.Compute("h\xc9\x99l\xcb\x88O !x?", output);
+  status = lookup.ToVocabInputIds("h\xc9\x99l\xcb\x88O !x?", output);
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   const std::vector<int64_t> expected{0, 50, 83, 54, 156, 31, 16, 5, 0, 0};
   EXPECT_EQ(output.Shape(), (std::vector<int64_t>{1, 10}));
   EXPECT_EQ(output.Type(), ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
   EXPECT_EQ(std::vector<int64_t>(output.Data(), output.Data() + expected.size()), expected);
-  EXPECT_EQ(lookup.Compute("h", output).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(lookup.ToVocabInputIds("h", output).Code(), kOrtxErrorInvalidArgument);
   EXPECT_EQ(std::vector<int64_t>(output.Data(), output.Data() + expected.size()), expected);
 }
 
@@ -114,18 +119,18 @@ TEST_F(G2PVocabLookupTest, AppliesLimitAfterFilteringAndIncludesBothBoundaries) 
   G2PVocabLookup lookup;
   ASSERT_TRUE(lookup.Init(config_).IsOk());
   ortc::Tensor<int64_t> limit(&CppAllocator::Instance());
-  const auto status = lookup.Compute(std::string(510, 'a') + std::string(1000, '?'), limit);
+  const auto status = lookup.ToVocabInputIds(std::string(510, 'a') + std::string(1000, '?'), limit);
   ASSERT_TRUE(status.IsOk()) << status.ToString();
   EXPECT_EQ(limit.Shape(), (std::vector<int64_t>{1, 512}));
   EXPECT_EQ(limit.Data()[0], 0);
   EXPECT_EQ(limit.Data()[510], 7);
   EXPECT_EQ(limit.Data()[511], 0);
   ortc::Tensor<int64_t> too_long(&CppAllocator::Instance());
-  EXPECT_EQ(lookup.Compute(std::string(511, 'a'), too_long).Code(), kOrtxErrorOutOfRange);
+  EXPECT_EQ(lookup.ToVocabInputIds(std::string(511, 'a'), too_long).Code(), kOrtxErrorOutOfRange);
   EXPECT_FALSE(too_long);
   for (const auto* text : {"", "???"}) {
     ortc::Tensor<int64_t> empty(&CppAllocator::Instance());
-    ASSERT_TRUE(lookup.Compute(text, empty).IsOk());
+    ASSERT_TRUE(lookup.ToVocabInputIds(text, empty).IsOk());
     EXPECT_EQ(empty.Shape(), (std::vector<int64_t>{1, 2}));
     EXPECT_EQ(empty.Data()[0], 0);
     EXPECT_EQ(empty.Data()[1], 0);
@@ -151,26 +156,26 @@ TEST_F(G2PVocabLookupTest, RejectsInvalidConfigurationAndPreservesPreviousVocabu
     EXPECT_FALSE(status.IsOk());
     EXPECT_STRNE(status.Message(), "");
     ortc::Tensor<int64_t> output(&CppAllocator::Instance());
-    ASSERT_TRUE(lookup.Compute("a", output).IsOk());
+    ASSERT_TRUE(lookup.ToVocabInputIds("a", output).IsOk());
     EXPECT_EQ(output.Data()[1], 3);
   }
   Write(R"({"vocab":{"a":6},"n_token":8,"plbert":{"max_position_embeddings":3}})");
   ASSERT_TRUE(lookup.Init(config_).IsOk());
   ortc::Tensor<int64_t> replaced(&CppAllocator::Instance());
-  ASSERT_TRUE(lookup.Compute("a", replaced).IsOk());
+  ASSERT_TRUE(lookup.ToVocabInputIds("a", replaced).IsOk());
   EXPECT_EQ(replaced.Data()[1], 6);
 }
 
 TEST_F(G2PVocabLookupTest, ReportsUninitializedAndMalformedUtf8Errors) {
   G2PVocabLookup lookup;
   ortc::Tensor<int64_t> uninitialized(&CppAllocator::Instance());
-  EXPECT_EQ(lookup.Compute("a", uninitialized).Code(), kOrtxErrorInvalidArgument);
+  EXPECT_EQ(lookup.ToVocabInputIds("a", uninitialized).Code(), kOrtxErrorInvalidArgument);
   EXPECT_FALSE(uninitialized);
   Write(R"({"vocab":{"a":3},"n_token":8,"plbert":{"max_position_embeddings":3}})");
   ASSERT_TRUE(lookup.Init(config_).IsOk());
   for (const auto& text : {std::string("\xc0\xaf", 2), std::string("\xed\xa0\x80", 3), std::string("\xf0\x9f", 2)}) {
     ortc::Tensor<int64_t> output(&CppAllocator::Instance());
-    const auto status = lookup.Compute(text, output);
+    const auto status = lookup.ToVocabInputIds(text, output);
     EXPECT_EQ(status.Code(), kOrtxErrorInvalidArgument);
     EXPECT_STRNE(status.Message(), "");
     EXPECT_FALSE(output);
