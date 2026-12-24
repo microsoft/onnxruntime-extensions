@@ -66,7 +66,7 @@ jobs:
       - name: Build and test C++ against released Linux ORT
         if: runner.os == 'Linux'
         run: |
-          ./build.sh -DOCOS_ENABLE_CTEST=ON -DOCOS_ONNXRUNTIME_VERSION="$ORT_VERSION" \
+          ./build.sh -DOCOS_ENABLE_CTEST=ON -DOCOS_ENABLE_G2P=ON -DOCOS_ONNXRUNTIME_VERSION="$ORT_VERSION" \
             -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
           ctest --test-dir out/Linux/RelWithDebInfo -C RelWithDebInfo --output-on-failure
       - name: Install Python requirements
@@ -167,13 +167,13 @@ jobs:
           DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
         run: |
           brew install libomp
-          ./build.sh -DOCOS_ENABLE_CTEST=ON -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
+          ./build.sh -DOCOS_ENABLE_CTEST=ON -DOCOS_ENABLE_G2P=ON -DONNXRUNTIME_PKG_DIR="$ORT_PACKAGE_DIR"
           ctest --test-dir out/Darwin/RelWithDebInfo -C RelWithDebInfo --output-on-failure
       - name: Build and test against released Windows ORT
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call .\build.bat -DOCOS_ENABLE_CTEST=ON -DOCOS_ENABLE_C_API=ON "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
+          call .\build.bat -DOCOS_ENABLE_CTEST=ON -DOCOS_ENABLE_C_API=ON -DOCOS_ENABLE_G2P=ON "-DONNXRUNTIME_PKG_DIR=%ORT_PACKAGE_DIR%" || exit /b 1
           ctest --test-dir out\Windows -C RelWithDebInfo --output-on-failure
 
   linux-variants:

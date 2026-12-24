@@ -90,6 +90,7 @@ option(OCOS_ENABLE_OPENCV_CODECS "Enable cv2 and vision operators that require o
 option(OCOS_ENABLE_CV2 "Enable the operators in `operators/cv2`" OFF)
 option(OCOS_ENABLE_VISION "Enable the operators in `operators/vision`" ON)
 option(OCOS_ENABLE_AUDIO "Enable the operators for audio processing" ON)
+option(OCOS_ENABLE_G2P "Enable native grapheme-to-phoneme preprocessing" OFF)
 
 option(OCOS_ENABLE_STATIC_LIB "Enable generating static library" OFF) # only for WebAssembly
 option(OCOS_ENABLE_SELECTED_OPLIST "Enable including the selected_ops tool file" OFF)
@@ -129,6 +130,7 @@ function(disable_all_operators)
   set(OCOS_ENABLE_CV2 OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_VISION OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_AUDIO OFF CACHE INTERNAL "" FORCE)
+  set(OCOS_ENABLE_G2P OFF CACHE INTERNAL "" FORCE)
 endfunction()
 
 if (CMAKE_GENERATOR_PLATFORM)
@@ -265,6 +267,7 @@ if (OCOS_ENABLE_GPT2_TOKENIZER OR
     OCOS_ENABLE_WORDPIECE_TOKENIZER OR
     OCOS_ENABLE_BLINGFIRE OR
     OCOS_ENABLE_SPM_TOKENIZER OR
+    OCOS_ENABLE_G2P OR
     (OCOS_ENABLE_CV2 OR OCOS_ENABLE_OPENCV_CODECS OR OCOS_ENABLE_VISION))
     set(_OCOS_EXCEPTIONS_REQUIRED ON)
 endif()
@@ -494,7 +497,19 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND TARGET_SRC ${blingfire_TARGET_SRC})
 endif()
 
-if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER)
+if(OCOS_ENABLE_G2P)
+  include(pcre2)
+  include(utf8proc)
+  set(g2p_TARGET_SRC
+    operators/tokenizer/g2p_transformer/g2p_transformer.cc
+    operators/tokenizer/g2p_transformer/g2p_transformer_english.cc
+    operators/tokenizer/g2p_transformer/g2p_utils.cc
+    operators/tokenizer/g2p_transformer/pos_tokenizer.cc
+    operators/tokenizer/g2p_transformer/pronunciation.cc)
+  list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
+endif()
+
+if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_G2P)
   message(STATUS "Fetch json")
   include(json)
 endif()
@@ -658,6 +673,11 @@ if(OCOS_ENABLE_GPT2_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_GPT2_TOKENIZER)
 endif()
 
+if(OCOS_ENABLE_G2P)
+  target_compile_definitions(ocos_operators PRIVATE PCRE2_STATIC)
+  list(APPEND ocos_libraries pcre2-8-static utf8proc)
+endif()
+
 if(OCOS_ENABLE_TRIE_TOKENIZER)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_TRIE_TOKENIZER)
 endif()
@@ -683,7 +703,7 @@ if(OCOS_ENABLE_BLINGFIRE)
   list(APPEND ocos_libraries bingfirtinydll_static)
 endif()
 
-if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER)
+if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_G2P)
   target_include_directories(ocos_operators PUBLIC ${nlohmann_json_SOURCE_DIR}/include)
 endif()
 
@@ -716,6 +736,9 @@ target_compile_definitions(ocos_operators PRIVATE ${OCOS_COMPILE_DEFINITIONS})
 target_link_libraries(ocos_operators PRIVATE ${ocos_libraries})
 
 file(GLOB _TARGET_LIB_SRC "shared/lib/*.cc")
+if(OCOS_ENABLE_G2P)
+  list(APPEND _TARGET_LIB_SRC shared/api/g2p_tokenizer.cc shared/api/g2p_vocab_lookup.cc)
+endif()
 
 if(OCOS_ENABLE_AUDIO)
   file(GLOB nemo_mel_SRC "shared/api/nemo_mel_*")
