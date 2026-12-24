@@ -108,6 +108,10 @@ const OrtCustomOp* FetchPyCustomOps(size_t& count);
 OrtStatusPtr RegisterPythonDomainAndOps(OrtSessionOptions*, const OrtApi*);
 #endif
 
+#if defined(ENABLE_JSON) && ORT_API_VERSION >= 16
+extern FxLoadCustomOpFactory LoadCustomOpClasses_Json;
+#endif
+
 #ifdef ENABLE_MATH
 extern FxLoadCustomOpFactory LoadCustomOpClasses_Math;
 #endif  // ENABLE_MATH

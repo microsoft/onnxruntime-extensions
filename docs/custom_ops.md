@@ -1,6 +1,37 @@
 # Operators
 
 
+## JSON operators
+
+### DecodeJson
+
+Domain `com.microsoft.extensions`, opset 1. Build with `-DOCOS_ENABLE_JSON=ON` and ONNX Runtime 1.16 or newer.
+
+The single input is a rank-one `uint8` tensor containing a UTF-8 JSON document.
+The `json_schema` string attribute holds the input JSON Schema. The operator validates
+the document before allocating outputs. The `output_contract` string attribute
+maps JSON Pointers to output slots in declaration order.
+
+```json
+{
+  "outputs": [
+    {"name":"title","path":"/title","encoding":"string"},
+    {"name":"tags","path":"/tags","encoding":"string","array":true,"optional":true},
+    {"name":"records","path":"/records","encoding":"json","array":true,"optional":true}
+  ]
+}
+```
+
+Each output is a scalar string by default. Set `array` to emit a vector with one
+element per item. Use `string` to extract text directly or `json` to serialize a
+value into a JSON string. Set `optional` to allow a missing path. A missing scalar
+produces an empty string. Missing and empty lists both produce zero-length vectors.
+
+For the [test model](../test/data/decode_json.onnx), the request
+`{"title":"Books","tags":["new"],"records":[{"id":"A"},{"id":"B"}]}`
+produces the scalar `Books`, one tag and two serialized records. The three output
+shapes are `[]`, `[1]` and `[2]`. Declare the outputs as `STRING` in the graph.
+
 ## Natural language operators
 
 ### BertTokenizer

@@ -82,6 +82,7 @@ option(OCOS_ENABLE_SPM_TOKENIZER "Enable the SentencePiece tokenizer building" O
 option(OCOS_ENABLE_WORDPIECE_TOKENIZER "Enable the WordpieceTokenizer building" ON)
 option(OCOS_ENABLE_BERT_TOKENIZER "Enable the BertTokenizer building" ON)
 option(OCOS_ENABLE_BLINGFIRE "Enable operators depending on the Blingfire library" ON)
+option(OCOS_ENABLE_JSON "Enable DecodeJson (requires ONNX Runtime 1.16 or later)" OFF)
 option(OCOS_ENABLE_MATH "Enable math tensor operators building" ON)
 option(OCOS_ENABLE_DLIB "Enable operators like Inverse depending on DLIB" ON)
 option(OCOS_ENABLE_IMAGE_CODECS "Enable image codecs (WIC/ImageIO or libpng/libjpeg) for encoded image input and output" ON)
@@ -123,6 +124,7 @@ function(disable_all_operators)
   set(OCOS_ENABLE_SPM_TOKENIZER OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_BERT_TOKENIZER OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_BLINGFIRE OFF CACHE INTERNAL "" FORCE)
+  set(OCOS_ENABLE_JSON OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_MATH OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_DLIB OFF CACHE INTERNAL "" FORCE)
   set(OCOS_ENABLE_OPENCV_CODECS OFF CACHE INTERNAL "" FORCE)
@@ -261,7 +263,8 @@ if (OCOS_ENABLE_SELECTED_OPLIST OR OCOS_BUILD_PRESET)
 endif()
 
 set(_OCOS_EXCEPTIONS_REQUIRED OFF)
-if (OCOS_ENABLE_GPT2_TOKENIZER OR
+if (OCOS_ENABLE_JSON OR
+    OCOS_ENABLE_GPT2_TOKENIZER OR
     OCOS_ENABLE_WORDPIECE_TOKENIZER OR
     OCOS_ENABLE_BLINGFIRE OR
     OCOS_ENABLE_SPM_TOKENIZER OR
@@ -560,6 +563,13 @@ endif()
 
 set(ocos_libraries)
 set(OCOS_COMPILE_DEFINITIONS)
+
+if(OCOS_ENABLE_JSON)
+  include(jsoncons)
+  target_sources(ocos_operators PRIVATE operators/json/decode_json.cc)
+  target_include_directories(ocos_operators SYSTEM PRIVATE ${jsoncons_SOURCE_DIR}/include)
+  list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_JSON)
+endif()
 
 if(OCOS_ENABLE_DLIB)
   list(APPEND OCOS_COMPILE_DEFINITIONS ENABLE_DLIB)

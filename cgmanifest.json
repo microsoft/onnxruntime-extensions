@@ -5,6 +5,16 @@
       "component": {
         "type": "git",
         "git": {
+          "commitHash": "9e57e421285422d7aeeb5aa7dc839f6a19121ee6",
+          "repositoryUrl": "https://github.com/danielaparker/jsoncons.git"
+        },
+        "comments": "v1.10.0"
+      }
+    },
+    {
+      "component": {
+        "type": "git",
+        "git": {
           "commitHash": "8f5c79cb63f09ef1302e85081093a3fe4da1bc7d",
           "repositoryUrl": "https://github.com/microsoft/onnxruntime.git"
         },
