@@ -142,11 +142,21 @@ class Split(Step):
                             f"{{{', '.join(split_dim_strs)}}}>()")
         else:
             if dims[axis].isdigit():
-                split_dim_str = str(int(dims[axis]) / self._num_outputs)
+                length = int(dims[axis])
+                size, remainder = divmod(length, self._num_outputs)
+                if remainder:
+                    if onnx_opset < 18:
+                        raise ValueError("Unequal splits without explicit sizes require opset 18 or later")
+                    # Split-18 rounds the chunk size up and puts the remainder in the last output.
+                    size += 1
+                last_size = length - size * (self._num_outputs - 1)
+                if last_size < 0:
+                    raise ValueError("Cannot split this dimension into the requested number of outputs")
+                split_dim_strs = [str(size)] * (self._num_outputs - 1) + [str(last_size)]
             else:
-                split_dim_str = f"{dims[axis]}_/_{self._num_outputs}"
+                # The final output may be shorter. Do not give all outputs the same symbolic dimension.
+                split_dim_strs = [f"split_ppp_{self.step_num}_{i}" for i in range(self._num_outputs)]
 
-            split_dim_strs = [split_dim_str] * self._num_outputs
             splits_input_name = ""
             splits_const = ""
 
@@ -158,7 +168,7 @@ class Split(Step):
         # num_outputs attribute is required if opset 18+ and not providing splits input
         num_outputs = ""
         if onnx_opset >= 18 and not self._splits:
-            num_outputs = ", num_outputs = {self._num_outputs}"
+            num_outputs = f", num_outputs = {self._num_outputs}"
 
         split_graph = onnx.parser.parse_graph(
             f"""\
