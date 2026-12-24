@@ -16,7 +16,7 @@ The C ABI header files are named `ortx_*.h` and can be found in the include fold
 
 Most APIs accept raw data inputs such as audio, image compressed binary formats, or UTF-8 encoded text for tokenization.
 
-**Tokenization:** You can create a tokenizer object using `OrtxCreateTokenizer` and then use the object to tokenize a text or decode the token ID into the text. A C-style code snippet is available [here](../test/pp_api_test/test_tokenizer.cc#L448).
+**Tokenization:** You can create a tokenizer object using `OrtxCreateTokenizer` and then use the object to tokenize a text or decode the token ID into the text. A C-style code snippet is available [here](../test/static_test/test_tokenizer.cc#L448).
 
 `OrtxCreateTokenizerFromBlob` accepts tokenizer config and vocabulary bytes without a tokenizer directory. JSON vocabularies are classified from the supplied blob rather than a filename, including BPE vocabularies whose configured class normally selects Unigram. Config-only `added_tokens_decoder` metadata is retained just as in path-based loading; tokenizer-module added tokens keep the existing override precedence. Sidecar files are not discovered automatically: supply any tokenizer-module data explicitly in the blob.
 
