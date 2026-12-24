@@ -727,7 +727,7 @@ class LetterBox(Step):
         """            
         super().__init__(["image"], ["image_pad"], name)
 
-        self.target_shape_ = target_shape
+        self.target_shape_ = (target_shape, target_shape) if isinstance(target_shape, int) else target_shape
         self.fill_value_ = fill_value
 
         if layout != "HWC" and layout != "CHW":
