@@ -129,6 +129,58 @@ class TestAutoTokenizer(unittest.TestCase):
                     raise
 
 
+    def test_deepseek_coder_split_sequence(self):
+        from tokenizers import Regex, Tokenizer
+        from tokenizers.decoders import ByteLevel as ByteLevelDecoder
+        from tokenizers.models import BPE
+        from tokenizers.pre_tokenizers import ByteLevel, Digits, Sequence, Split
+
+        # Include merges across split boundaries so a skipped step changes the IDs.
+        vocab = {token: i for i, token in enumerate(sorted(ByteLevel.alphabet()))}
+        # ByteLevel maps a newline to Ċ and the first bytes of 中 and ١ to ä and Ù.
+        merges = [
+            ("1", "2"), ("a", "b"), ("a", "+"), ("!", "+"), ("!", "?"), ("a", "!"),
+            ("Ċ", "a"), ("a", "ä"), ("a", "Ù"),
+        ]
+        for left, right in merges:
+            vocab[left + right] = len(vocab)
+        tokenizer = Tokenizer(BPE(vocab=vocab, merges=merges))
+        tokenizer.decoder = ByteLevelDecoder()
+        digits = Digits(individual_digits=True)
+        byte_level = ByteLevel(add_prefix_space=False, use_regex=False)
+        deepseek = Sequence([
+            Split(Regex("[\r\n]"), behavior="isolated"),
+            Split(Regex(r"\s?\p{L}+"), behavior="isolated"),
+            Split(Regex(r"\s?\p{P}+"), behavior="isolated"),
+            Split(Regex("[一-龥ࠀ-一가-퟿]+"), behavior="isolated"),
+            digits,
+            byte_level,
+        ])
+
+        default = ByteLevel(add_prefix_space=False)
+        cases = [
+            (deepseek, "ab12\na+!+!?a中"),
+            # Leading Digits must not replace the default regex without a regex Split.
+            (Sequence([digits, default]), "a!1"),
+            (Sequence([digits, Split("<unused>", behavior="isolated"), default]), "a!1"),
+            (Sequence([digits, Split(Regex("!1"), behavior="isolated"), byte_level]), "a!1"),
+            # ByteLevel maps a١ to aÙ¡ before Digits runs.
+            (Sequence([Split(Regex("!"), behavior="isolated"), byte_level, digits]), "a١"),
+        ]
+
+        for steps, text in cases:
+            with self.subTest(steps=steps), tempfile.TemporaryDirectory() as tokenizer_dir:
+                tokenizer.pre_tokenizer = steps
+                tokenizer.save(os.path.join(tokenizer_dir, "tokenizer.json"))
+                config = {"tokenizer_class": "PreTrainedTokenizerFast", "add_bos_token": False, "add_eos_token": False}
+                with open(os.path.join(tokenizer_dir, "tokenizer_config.json"), "w", encoding="utf-8") as f:
+                    json.dump(config, f)
+
+                model, _ = gen_processing_models(tokenizer_dir, pre_kwargs={}, schema_v2=True)
+                outputs = ort_inference(model, [text])
+                ids = outputs[0] if isinstance(outputs, tuple) else outputs
+                np.testing.assert_array_equal(ids[0], tokenizer.encode(text).ids)
+
     def test_split_sequence_with_fallback_regex(self):
         """Verify that SplitIsolated works when a Split regex is NOT in the
         hardcoded pattern table, forcing the STL std::regex fallback path."""
