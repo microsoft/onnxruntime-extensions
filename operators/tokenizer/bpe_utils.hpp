@@ -752,6 +752,23 @@ class PreTokenizerWithRegEx {
     return res;
   }
 
+  // In [一-龥ࠀ-一가-퟿] the first two ranges meet at U+4E00.
+  static bool IsDeepSeekRange(char32_t ch) { return (ch >= 0x0800 && ch <= 0x9FA5) || (ch >= 0xAC00 && ch <= 0xD7FF); }
+
+  template <bool (*Matches)(char32_t), bool OptionalSpace>
+  std::u32string_view Match_DeepSeek_Run() {
+    if (m_text.empty()) return {};
+
+    // Unicode \s includes NEXT LINE in addition to the whitespace covered by IsZ.
+    size_t i = OptionalSpace && (IsZ(m_text[0]) || m_text[0] == 0x85) ? 1 : 0;
+    if (i == m_text.size() || !Matches(m_text[i])) return {};
+
+    while (i < m_text.size() && Matches(m_text[i])) ++i;
+    auto res = m_text.substr(0, i);
+    m_text = m_text.substr(i);
+    return res;
+  }
+
   static bool IsAsciiPunct(char32_t ch) {
     return (ch >= 0x21 && ch <= 0x2F) || (ch >= 0x3A && ch <= 0x40) ||
            (ch >= 0x5B && ch <= 0x60) || (ch >= 0x7B && ch <= 0x7E);
@@ -819,6 +836,9 @@ class PreTokenizerWithRegEx {
         {R"(\s*[\r\n]+)", &PreTokenizerWithRegEx::Match_LLAMA3_Pattern_5},
         {R"(\s*[\r\n])", &PreTokenizerWithRegEx::Match_LLAMA3_Pattern_5},
         {R"(\p{N})", &PreTokenizerWithRegEx::Match_General_Pattern_1},
+        {R"(\s?\p{L}+)", &PreTokenizerWithRegEx::Match_DeepSeek_Run<IsL, true>},
+        {R"(\s?\p{P}+)", &PreTokenizerWithRegEx::Match_DeepSeek_Run<IsP, true>},
+        {R"([一-龥ࠀ-一가-퟿]+)", &PreTokenizerWithRegEx::Match_DeepSeek_Run<IsDeepSeekRange, false>},
         {R"([一-龥぀-ゟ゠-ヿ]+)", &PreTokenizerWithRegEx::Match_CJK_Pattern},
         {R"([!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+)", &PreTokenizerWithRegEx::Match_Hunyuan_Pattern_3},
         {R"([^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+)", &PreTokenizerWithRegEx::Match_Hunyuan_Pattern_1},
