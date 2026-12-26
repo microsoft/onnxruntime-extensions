@@ -16,6 +16,7 @@
 #include "shared/api/tokenizer_impl.h"
 #include "shared/api/c_api_utils.hpp"
 #include "bpe_utils.hpp"
+#include "bpe_tokenizer_model.hpp"
 
 static void DumpTokenIds(const std::vector<std::vector<extTokenId_t>>& token_ids) {
 #ifdef _DEBUG
@@ -1233,4 +1234,46 @@ TEST(OrtxTokenizerTest, BpeDecoderBatchedDetokenize) {
   ASSERT_EQ(out_text.size(), 2u);
   EXPECT_EQ(out_text[0], "This is a test.");
   EXPECT_NE(out_text[0], out_text[1]);
+}
+
+// "\r" in a merge is a part of the token. Without it the merge ") ;\r" replaces the rank of the merge ") ;", so texts
+// without any "\r" are affected too. Expected ids were generated with AutoTokenizer.from_pretrained
+TEST(OrtxTokenizerTest, MergesWithCarriageReturn) {
+  struct Case {
+    const char* path;
+    const char* text;
+    std::vector<extTokenId_t> ids;
+  };
+  const std::vector<Case> cases = {
+      {"data/phi-3-mini", "(',", {313, 742}},
+      {"data/phi-3-mini", "a;\r\nb", {263, 2104, 13, 29890}},
+      {"data/gemma", ")}'", {4596, 235303}},
+      {"data/gemma", "\\](", {663, 235278}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string(c.path) + ": " + c.text);
+    ort_extensions::TokenizerImpl tokenizer;
+    const auto status = tokenizer.Load(c.path);
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
+    std::vector<std::vector<extTokenId_t>> token_ids;
+    ASSERT_TRUE(tokenizer.Tokenize({c.text}, token_ids, false).IsOk());
+    EXPECT_EQ(token_ids[0], c.ids);
+  }
+}
+
+// The same for merges that are given as text, which can also come from a file with "\r\n" line ends
+TEST(OrtxTokenizerTest, MergesTextWithCarriageReturn) {
+  const std::string vocab = R"({"<unk>":0,"a":1,";":2,"\r":3,";\r":4,"a;":5,"aa":6})";
+  for (const std::string merges : {"a a\n; \r\na ;", "#version: 0.2\r\na a\r\n; \r\r\na ;\r\n"}) {
+    std::istringstream vocab_stream(vocab);
+    std::istringstream merges_stream(merges);
+    ort_extensions::BpeModel model;
+    ASSERT_TRUE(model.Load(vocab_stream, merges_stream, "<unk>", nullptr, false).IsOk());
+    std::vector<std::pair<uint32_t, uint32_t>> with_cr = {{1, 1}, {2, 1}, {3, 1}};
+    model.PerformBPE(with_cr);
+    EXPECT_EQ(with_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{1, 1}, {4, 2}}));
+    std::vector<std::pair<uint32_t, uint32_t>> without_cr = {{1, 1}, {2, 1}};
+    model.PerformBPE(without_cr);
+    EXPECT_EQ(without_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{5, 2}}));
+  }
 }
