@@ -79,7 +79,6 @@ struct KernelBpeTokenizer {
 
   // Pre-computed token IDs for each byte value (avoids per-byte hash lookups in ByteEncode fallback)
   uint32_t byte_token_ids_[256] = {};
-  uint32_t byte_encoded_lens_[256] = {};
   bool byte_token_ids_valid_ = false;
 
   // Pre-computed SPM character token IDs (avoids per-char string alloc + hash lookup in SpmTokenize)
