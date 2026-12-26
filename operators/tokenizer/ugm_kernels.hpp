@@ -202,22 +202,13 @@ struct SpmUgmTokenizer {
       return OrtxStatus(extError_t::kOrtxErrorInvalidArgument, "Vocabulary not found in model node.");
     }
 
-    static std::string_view val_pattern = "<0xXY>";
+    // Only the literal form "<0xXY>" is a byte token. Many ordinary pieces are 6 bytes long too, "▁100" for example.
     auto convert_hex_to_token = [](const std::string& str) {
       int val = -1;
-      char char_3_4[3] = {0};
-      if (str.size() != val_pattern.size()) {
+      if (str.size() != 6 || str.compare(0, 3, "<0x") != 0 || str[5] != '>') {
         return val;
       }
-      for (size_t i = 0; i < str.size(); ++i) {
-        if (str[i] != val_pattern[i]) {
-          if (i == 3) {
-            char_3_4[0] = str[i];
-          } else if (i == 4) {
-            char_3_4[1] = str[i];
-          }
-        }
-      }
+      const char char_3_4[3] = {str[3], str[4], 0};
       if (char_3_4[0] < '0' || (char_3_4[0] > '9' && char_3_4[0] < 'A') || char_3_4[0] > 'F' || char_3_4[1] < '0' ||
           (char_3_4[1] > '9' && char_3_4[1] < 'A') || char_3_4[1] > 'F') {
         return val;
@@ -353,7 +344,7 @@ struct SpmUgmTokenizer {
           const double challenger_score = current_best.score_sum + token_score;
           struct BestTokenization& current_champ = tokenization_results[prefix_offset];
           if (challenger_score > current_champ.score_sum) {
-            struct BestTokenization challenger = {input_offset, (float)challenger_score, token_id};
+            struct BestTokenization challenger = {input_offset, challenger_score, token_id};
             current_champ = challenger;
           }
         }
@@ -381,7 +372,7 @@ struct SpmUgmTokenizer {
           size_t target_index = input_offset + n_utf8_code_units;
           struct BestTokenization& current_champ = tokenization_results[target_index];
           if (challenger_score > current_champ.score_sum) {
-            struct BestTokenization challenger = {input_offset, (float)challenger_score, special_unk_id_};
+            struct BestTokenization challenger = {input_offset, challenger_score, special_unk_id_};
             current_champ = challenger;
           }
         }
