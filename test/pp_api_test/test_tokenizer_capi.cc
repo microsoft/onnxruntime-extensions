@@ -366,6 +366,47 @@ TEST(OrtxTokenizerTest, T5Tokenizer) {
             std::vector<extTokenId_t>({27, 3, 32099, 114, 3214, 82, 5295, 1782, 11, 258, 6, 3, 2, 3, 4241, 1}));
 }
 
+TEST(OrtxTokenizerTest, UnigramMatchesHuggingFace) {
+  struct Case {
+    const char* path;
+    const char* text;
+    std::vector<extTokenId_t> ids;  // expected ids were generated with AutoTokenizer.from_pretrained
+  };
+  const char* xlm_roberta = "data/tokenizer/fairseq/xlm-roberta-base";
+  const char* t5 = "data/tokenizer/t5-small";
+  const char* sentence = "It's about 100 people (or 250), isn't it?";
+  const std::vector<Case> cases = {
+      // pieces of 6 bytes such as "▁100" are not byte tokens
+      {xlm_roberta, sentence, {0, 1650, 25, 7, 1672, 805, 3395, 15, 748, 5316, 247, 56112, 25, 18, 442, 32, 2}},
+      {t5, sentence, {94, 31, 7, 81, 910, 151, 41, 127, 5986, 201, 19, 29, 31, 17, 34, 58, 1}},
+      // two splits of "}}}" and "----" have the same score
+      {xlm_roberta, R"({"a": {"b": {}}})", {0, 10666, 58, 11, 58, 12, 10666, 58, 275, 58, 12, 10666, 8152, 47391, 2}},
+      {t5, "a ---- b", {3, 9, 3, 18, 14817, 3, 115, 1}},
+  };
+
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string(c.path) + ": " + c.text);
+    OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, c.path);
+    ASSERT_EQ(tokenizer.Code(), kOrtxOK) << "Failed to create tokenizer, stopping the test.";
+
+    const char* input[] = {c.text};
+    OrtxObjectPtr<OrtxTokenId2DArray> token_ids;
+    OrtxTokenize(tokenizer.get(), input, 1, token_ids.ToBeAssigned());
+    ASSERT_EQ(token_ids.Code(), kOrtxOK);
+    size_t length = 0;
+    const extTokenId_t* ids = nullptr;
+    OrtxTokenId2DArrayGetItem(token_ids.get(), 0, &ids, &length);
+    EXPECT_EQ(std::vector<extTokenId_t>(ids, ids + length), c.ids);
+
+    OrtxObjectPtr<OrtxStringArray> decoded_text;
+    OrtxDetokenize1D(tokenizer.get(), c.ids.data(), c.ids.size(), decoded_text.ToBeAssigned());
+    ASSERT_EQ(decoded_text.Code(), kOrtxOK);
+    const char* text = nullptr;
+    OrtxStringArrayGetItem(decoded_text.get(), 0, &text);
+    EXPECT_STREQ(text, c.text);
+  }
+}
+
 TEST(OrtxTokenizerTest, ChatGLMTokenizer) {
   OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizer, "data/tokenizer/THUDM/chatglm-6b");
   ASSERT_EQ(tokenizer.Code(), kOrtxOK) << "Failed to create tokenizer, stopping the test.";
