@@ -139,8 +139,13 @@ class BpeModel {
 
     uint32_t index = 0;
     std::string line;
+    bool first_line = true;
+    bool crlf = false;  // "\r" can also be a part of a merge, so remove it only if the lines end with "\r\n"
     while (std::getline(merges_stream, line)) {
-      line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+      const bool ends_with_cr = !line.empty() && line.back() == '\r';
+      crlf = first_line ? ends_with_cr : crlf;
+      first_line = false;
+      if (crlf && ends_with_cr) line.pop_back();
       if (line.empty()) continue;
       if ((line[0] == '#') && (index == 0)) continue;
       auto pos = line.find(' ');
@@ -225,7 +230,6 @@ class BpeModel {
       std::string w1, w2;
       if (merge_item->is_string()) {
         std::string line = merge_item.value();
-        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
         if (line.empty()) continue;
         if ((line[0] == '#') && (index == 0)) continue;
         auto pos = line.find(' ');
