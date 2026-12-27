@@ -254,6 +254,7 @@ void KernelBpeTokenizer::PrecomputeByteTokenIds() {
       }
     }
     spm_underscore_id_ = bbpe_tokenizer_->GetTokenId("\xe2\x96\x81");
+    bbpe_tokenizer_->PrepareSpmMerges();
   }
 }
 
@@ -686,19 +687,12 @@ std::vector<int64_t> KernelBpeTokenizer::SpmTokenize(ustring& input, int64_t max
   }
   const auto utf8_byte_offsets = compute_offset_mapping ? Utf8ByteOffsets(input) : std::vector<size_t>{};
 
-  // Use cached pre-tokenizer (compiled once at model load, or lazily on first call).
-  // Thread-safe: std::call_once ensures exactly one compilation even under concurrent access.
-  std::call_once(compile_pretokenizer_flag_, [this]() {
-    if (!cached_splitters_) {
-      const_cast<KernelBpeTokenizer*>(this)->CompilePreTokenizer();
-    }
-  });
-
   bool add_dummy_prefix = bpe_conf_.get().add_dummy_prefix_;
 
   // Hoisted reusable buffers (retain capacity across segments/iterations)
   std::vector<std::pair<uint32_t, uint32_t>> byte_list;
   std::string utf8_token;
+  BpeModel::MergeBuffer merge_buffer;
 
   for (auto& seg_id : special_token_split_res) {
     if (res.size() >= max_length) break;
@@ -711,26 +705,20 @@ std::vector<int64_t> KernelBpeTokenizer::SpmTokenize(ustring& input, int64_t max
       continue;
     }
 
-    bool special = false;
-
     std::u32string ustr(seg_id.first);
-    if (add_dummy_prefix && !ustr.empty()) {
-      if (ustr.front() == U' '){
-        special = true;
-      }
-      ustr.insert(ustr.begin(), 0x2581);  // U+2581 = '▁'
+    std::replace(ustr.begin(), ustr.end(), U' ', U'\u2581');
+    const bool prefixed = !ustr.empty() && bbpe_tokenizer_->NeedsSpacePrefix(
+                                               ustr.front(), seg_id.first.data() == input.data(), add_dummy_prefix);
+    if (prefixed) {
+      ustr.insert(ustr.begin(), U'\u2581');
     }
-
-    // Create a local cursor for thread-safe pre-tokenization (no shared mutable state)
-    auto spm_splitter = cached_splitters_->reg_splitter.CreateCursor();
-    spm_splitter.Set(std::u32string_view(ustr));
 
     size_t offset = 0;
     if (compute_offset_mapping && !seg_id.first.empty()) {
       const size_t prefix_length = static_cast<size_t>(seg_id.first.data() - input.data());
       offset = utf8_byte_offsets[prefix_length];
     }
-    size_t synthetic_prefix_bytes = add_dummy_prefix && !ustr.empty() ? ustring::UTF8Len(U'▁') : 0;
+    size_t synthetic_prefix_bytes = prefixed ? ustring::UTF8Len(U'▁') : 0;
     auto append_offset_mapping = [&](size_t token_length) {
       const size_t synthetic_length = (std::min)(synthetic_prefix_bytes, token_length);
       synthetic_prefix_bytes -= synthetic_length;
@@ -739,124 +727,46 @@ std::vector<int64_t> KernelBpeTokenizer::SpmTokenize(ustring& input, int64_t max
       offset += source_length;
     };
 
-    // Gemma has its own SPM-based tokenizer with BPE fallback that behaves differently
-    // from the traditional LlamaTokenizer. This is also true for certain special cases.
+    // Cut the text only where no merge can join the two sides, so that the tokens are the same as after merging the
+    // whole segment at once.
+    const std::u32string_view text(ustr);
+    for (size_t begin = 0, end = 0; begin < text.length() && res.size() < max_length; begin = end) {
+      do {
+        ++end;
+      } while (end < text.length() && !bbpe_tokenizer_->CanSplitBetween(text[end - 1], text[end]));
+      const auto word = text.substr(begin, end - begin);
+      PROFILE_INCREMENT(pretokens_count, 1);
 
-    if (ModelName() == "Gemma" || special || bbpe_tokenizer_->IsNoOpPretokenizer()){
-      size_t char_pos = 0;
       byte_list.clear();
-      while (res.size() < max_length && char_pos <= ustr.length()) {
-        bool split_now = false;
-
-        if (char_pos == ustr.length()) {
-          split_now = true;
-        }
-
-        // Specialized split logic
-        if (!split_now && byte_list.size() > 10) {
-          auto is_split_char = [](char32_t ch) { return ch == U' ' || ch == U'\n' || ch == U'\r' || ch == U'▁'; };
-          
-          if (!is_split_char(ustr[char_pos - 1]) && is_split_char(ustr[char_pos])) {
-            split_now = true;
-          }
-
-          // Split immediately to avoid too long byte_list for extreme cases, which is slow.
-          if (!split_now && byte_list.size() > 100) {
-            split_now = true;
-          }
-        }
-
-        if (split_now) {
-          // Perform BPE
-          {
-            PROFILE_SCOPE(bpe_merge_ns);
-            PROFILE_INCREMENT(bpe_calls_count, 1);
-            bbpe_tokenizer_->PerformBPE(byte_list);
-          }
-          PROFILE_INCREMENT(pretokens_count, 1);
-
-          // Add output to result
-          for (auto p : byte_list) {
-            if (res.size() >= max_length) {
-              break;
-            }
-            res.push_back(p.first);
-            if (compute_offset_mapping) {
-              append_offset_mapping(static_cast<size_t>(p.second));
-            }
-          }
-          byte_list.clear();
-        }
-
-        if (char_pos == ustr.length()) {
-          break;
-        }
-
+      ustring::ToUTF8Into(word, utf8_token);
+      const auto id = bbpe_tokenizer_->GetTokenId(utf8_token);
+      if (bbpe_tokenizer_->IsKnownMergeResult(id)) {
+        byte_list.emplace_back(id, ort_extensions::narrow<uint32_t>(utf8_token.length()));
+      } else {
         {
           PROFILE_SCOPE(byte_encode_ns);
-          auto chr = ustr[char_pos];
-          if (chr == U' ') {
-            chr = 0x2581;  // UTF-8 string '\xe2\x96\x81'
+          for (char32_t ch : word) {
+            SpmEncodeChar(ch, byte_list);
           }
-
-          SpmEncodeChar(chr, byte_list);
         }
-
-        char_pos++;
+        PROFILE_SCOPE(bpe_merge_ns);
+        PROFILE_INCREMENT(bpe_calls_count, 1);
+        bbpe_tokenizer_->MergeByRank(byte_list, merge_buffer);
+        // Not for a single character: "\n" and the text "<0x0A>" have the same id, but only the first one is that
+        // token.
+        if (word.length() > 1 && byte_list.size() == 1 && byte_list.front().first == id) {
+          bbpe_tokenizer_->SetKnownMergeResult(id);
+        }
       }
-    } else { // Traditional LlamaTokenizer: SPM-based tokenizer with BPE fallback
-      while (res.size() < max_length) {
-        std::u32string_view tok;
-        {
-          PROFILE_SCOPE(pretokenize_ns);
-          tok = spm_splitter.GetNextToken();
-        }
-        if (tok.empty()) break;
-        PROFILE_INCREMENT(pretokens_count, 1);
 
-        byte_list.clear();
-
-        std::u32string mutable_tok(tok);
-
-        // Replace all spaces with U+2581
-        for (auto& ch : mutable_tok) {
-          if (ch == U' ') {
-            ch = 0x2581;
-          }
-        }
-
-        {
-          PROFILE_SCOPE(byte_encode_ns);
-          ustring::ToUTF8Into(std::u32string_view(mutable_tok), utf8_token);
-
-          auto id = bbpe_tokenizer_->GetTokenId(utf8_token);
-          if (id == bpe::kInvalidTokenId) {
-            for (auto c : mutable_tok) {
-              SpmEncodeChar(c, byte_list);
-            }
-          } else {
-            byte_list.emplace_back(id, ort_extensions::narrow<uint32_t>(utf8_token.length()));
-          }
-        }
-
-        {
-          PROFILE_SCOPE(bpe_merge_ns);
-          PROFILE_INCREMENT(bpe_calls_count, 1);
-          bbpe_tokenizer_->PerformBPE(byte_list);
-        }
-
-        for (auto p : byte_list) {
-          if (res.size() >= max_length) break;
-
-          res.push_back(p.first);
-
-          if (compute_offset_mapping) {
-            append_offset_mapping(static_cast<size_t>(p.second));
-          }
+      for (const auto& p : byte_list) {
+        if (res.size() >= max_length) break;
+        res.push_back(p.first);
+        if (compute_offset_mapping) {
+          append_offset_mapping(static_cast<size_t>(p.second));
         }
       }
     }
-
   }
 
   if (compute_offset_mapping) {

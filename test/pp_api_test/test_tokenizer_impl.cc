@@ -16,6 +16,7 @@
 #include "shared/api/tokenizer_impl.h"
 #include "shared/api/c_api_utils.hpp"
 #include "bpe_utils.hpp"
+#include "bpe_tokenizer_model.hpp"
 
 static void DumpTokenIds(const std::vector<std::vector<extTokenId_t>>& token_ids) {
 #ifdef _DEBUG
@@ -1233,4 +1234,118 @@ TEST(OrtxTokenizerTest, BpeDecoderBatchedDetokenize) {
   ASSERT_EQ(out_text.size(), 2u);
   EXPECT_EQ(out_text[0], "This is a test.");
   EXPECT_NE(out_text[0], out_text[1]);
+}
+
+// "\r" in a merge is a part of the token. Without it the merge ") ;\r" replaces the rank of the merge ") ;", so texts
+// without any "\r" are affected too. Expected ids were generated with AutoTokenizer.from_pretrained
+TEST(OrtxTokenizerTest, MergesWithCarriageReturn) {
+  struct Case {
+    const char* path;
+    const char* text;
+    std::vector<extTokenId_t> ids;
+  };
+  const std::vector<Case> cases = {
+      {"data/phi-3-mini", "(',", {313, 742}},
+      {"data/phi-3-mini", "a;\r\nb", {263, 2104, 13, 29890}},
+      {"data/gemma", ")}'", {4596, 235303}},
+      {"data/gemma", "\\](", {663, 235278}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string(c.path) + ": " + c.text);
+    ort_extensions::TokenizerImpl tokenizer;
+    const auto status = tokenizer.Load(c.path);
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
+    std::vector<std::vector<extTokenId_t>> token_ids;
+    ASSERT_TRUE(tokenizer.Tokenize({c.text}, token_ids, false).IsOk());
+    EXPECT_EQ(token_ids[0], c.ids);
+  }
+}
+
+// The same for merges that are given as text, which can also come from a file with "\r\n" line ends
+TEST(OrtxTokenizerTest, MergesTextWithCarriageReturn) {
+  const std::string vocab = R"({"<unk>":0,"a":1,";":2,"\r":3,";\r":4,"a;":5,"aa":6})";
+  for (const std::string merges : {"a a\n; \r\na ;", "#version: 0.2\r\na a\r\n; \r\r\na ;\r\n"}) {
+    std::istringstream vocab_stream(vocab);
+    std::istringstream merges_stream(merges);
+    ort_extensions::BpeModel model;
+    ASSERT_TRUE(model.Load(vocab_stream, merges_stream, "<unk>", nullptr, false).IsOk());
+    std::vector<std::pair<uint32_t, uint32_t>> with_cr = {{1, 1}, {2, 1}, {3, 1}};
+    model.PerformBPE(with_cr);
+    EXPECT_EQ(with_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{1, 1}, {4, 2}}));
+    std::vector<std::pair<uint32_t, uint32_t>> without_cr = {{1, 1}, {2, 1}};
+    model.PerformBPE(without_cr);
+    EXPECT_EQ(without_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{5, 2}}));
+  }
+}
+
+// Expected ids were generated with AutoTokenizer.from_pretrained
+TEST(OrtxTokenizerTest, SpmMergesMatchHuggingFace) {
+  struct Case {
+    const char* path;
+    std::string text;
+    std::vector<extTokenId_t> ids;
+  };
+  const std::vector<Case> cases = {
+      // spaces before a digit: "▁▁▁▁", "1" and not "▁▁▁", "▁", "1"
+      {"data/phi-3-mini", "[\n    1,\n    2\n]", {518, 13, 268, 29896, 29892, 13, 268, 29906, 13, 29962}},
+      // a newline is the byte token <0x0A>, the same thing written out is ordinary text
+      {"data/phi-3-mini", "a\n<0x0A>", {263, 13, 29966, 29900, 29916, 29900, 29909, 29958}},
+      // indentation deeper than the longest space piece: 31 + 1 spaces and not 16 + 16
+      {"data/gemma-3-chat", std::string(32, ' ') + "return x", {167, 994, 1123}},
+      // "▁yyyy" is a piece, but the merges don't produce it. Twice, because the result of a merge is remembered.
+      {"data/gemma-3-chat", " yyyy yyyy", {570, 13828, 236762, 570, 13828, 236762}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string(c.path) + ": " + c.text);
+    ort_extensions::TokenizerImpl tokenizer;
+    const auto status = tokenizer.Load(c.path);
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
+    std::vector<std::vector<extTokenId_t>> token_ids;
+    ASSERT_TRUE(tokenizer.Tokenize({c.text}, token_ids, false).IsOk());
+    EXPECT_EQ(token_ids[0], c.ids);
+  }
+}
+
+// Mistral's tokenizer.json has a Metaspace pre-tokenizer with prepend_scheme "first": "▁" is added at the start of the
+// text, but not after a special token, and not when the text starts with a space.
+TEST(OrtxTokenizerTest, MetaspacePrependSchemeFirst) {
+  const std::string config = R"({"tokenizer_class":"LlamaTokenizer","unk_token":"<unk>"})";
+  const std::string model = R"({
+    "added_tokens":[{"id":1,"content":"[INST]","special":true}],
+    "pre_tokenizer":{"type":"Metaspace","replacement":"▁","prepend_scheme":"first","split":false},
+    "decoder":{"type":"Sequence","decoders":[
+      {"type":"Replace","pattern":{"String":"▁"},"content":" "},{"type":"Strip","content":" ","start":1,"stop":0}]},
+    "model":{"type":"BPE","unk_token":"<unk>",
+      "vocab":{"<unk>":0,"[INST]":1,"▁":2,"H":3,"i":4,"Hi":5,"▁Hi":6},"merges":["H i","▁ Hi"]}
+  })";
+  ort_extensions::TokenizerImpl tokenizer;
+  const auto status = tokenizer.Load(OrtxTokenizerBlob(config, model));
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  std::vector<std::vector<extTokenId_t>> token_ids;
+  ASSERT_TRUE(tokenizer.Tokenize({"Hi[INST]Hi[INST] Hi", " Hi"}, token_ids, false).IsOk());
+  EXPECT_EQ(token_ids, (std::vector<std::vector<extTokenId_t>>{{6, 1, 5, 1, 6}, {6}}));
+}
+
+// mmBERT's tokenizer.json: Metaspace adds the first "▁" although no decoder strips it again, and with "split", which is
+// the default, it cuts in front of every "▁", so that the merge "a ▁" is never used
+TEST(OrtxTokenizerTest, MetaspaceSplit) {
+  const std::string config = R"({"tokenizer_class":"PreTrainedTokenizerFast","unk_token":"<unk>"})";
+  const std::string head = R"({"pre_tokenizer":{"type":"Metaspace","replacement":"▁","add_prefix_space":true)";
+  const std::string tail = R"(},
+    "decoder":{"type":"Sequence","decoders":[{"type":"Replace","pattern":{"String":"▁"},"content":" "}]},
+    "model":{"type":"BPE","unk_token":"<unk>",
+      "vocab":{"<unk>":0,"▁":1,"a":2,"b":3,"a▁":4,"▁b":5,"▁a":6},"merges":["a ▁","▁ b","▁ a"]}
+  })";
+  const std::vector<std::pair<std::string, std::vector<extTokenId_t>>> cases = {
+      {"", {6, 5}}, {R"(,"split":true)", {6, 5}}, {R"(,"split":false)", {1, 4, 3}}};
+  for (const auto& [split, ids] : cases) {
+    SCOPED_TRACE(split);
+    const std::string model = head + split + tail;
+    ort_extensions::TokenizerImpl tokenizer;
+    const auto status = tokenizer.Load(OrtxTokenizerBlob(config, model));
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
+    std::vector<std::vector<extTokenId_t>> token_ids;
+    ASSERT_TRUE(tokenizer.Tokenize({"a b"}, token_ids, false).IsOk());
+    EXPECT_EQ(token_ids[0], ids);
+  }
 }
