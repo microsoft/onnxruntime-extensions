@@ -109,6 +109,23 @@ struct CachedSplitters {
   bool is_sequence = false;
 };
 
+// Runs each Split step on the chunks of the one before it
+static std::vector<std::u32string> SplitInSequence(
+    const std::vector<ort_extensions::bpe::PreTokenizerWithRegEx>& splitters, std::u32string text) {
+  std::vector<std::u32string> chunks;
+  chunks.push_back(std::move(text));
+  for (const auto& cached_splitter : splitters) {
+    auto splitter = cached_splitter.CreateCursor();
+    std::vector<std::u32string> new_chunks;
+    for (const auto& chunk : chunks) {
+      auto sub = splitter.SplitIsolated(chunk);
+      new_chunks.insert(new_chunks.end(), std::make_move_iterator(sub.begin()), std::make_move_iterator(sub.end()));
+    }
+    chunks = std::move(new_chunks);
+  }
+  return chunks;
+}
+
 using namespace ort_extensions;
 
 const char kModel_Default[] = "PreTrained";
@@ -301,9 +318,14 @@ void KernelBpeTokenizer::CompilePreTokenizer() {
       auto status = splitters->seq_splitters[i].Compile(steps[i].regex);
       assert(status.IsOk());
     }
+  } else if (bpe_conf_.get().spm_model_) {
+    // SpmTokenize only needs a splitter if tokenizer.json has one
+    if (const auto& regex = bbpe_tokenizer_->GetSplitRegex(); !regex.empty()) {
+      auto status = splitters->seq_splitters.emplace_back().Compile(regex);
+      assert(status.IsOk());
+    }
   } else {
-    auto status = splitters->reg_splitter.Compile(
-        bbpe_tokenizer_->GetPreTokenizerRegex(ModelName(), bpe_conf_.get().spm_model_));
+    auto status = splitters->reg_splitter.Compile(bbpe_tokenizer_->GetPreTokenizerRegex(ModelName()));
     assert(status.IsOk());
   }
 
@@ -597,20 +619,10 @@ std::vector<int64_t> KernelBpeTokenizer::Tokenize(ustring& input, int64_t max_le
 
     if (use_sequence) {
       // Sequential pre-tokenization: run each Split step on the accumulated chunks
-      std::vector<std::u32string> chunks = {std::u32string(seg_id.first)};
+      std::vector<std::u32string> chunks;
       {
         PROFILE_SCOPE(pretokenize_ns);
-        for (auto& cached_splitter : cached_splitters_->seq_splitters) {
-          auto splitter = cached_splitter.CreateCursor();
-          std::vector<std::u32string> new_chunks;
-          for (auto& chunk : chunks) {
-            auto sub = splitter.SplitIsolated(chunk);
-            new_chunks.insert(new_chunks.end(),
-                              std::make_move_iterator(sub.begin()),
-                              std::make_move_iterator(sub.end()));
-          }
-          chunks = std::move(new_chunks);
-        }
+        chunks = SplitInSequence(cached_splitters_->seq_splitters, std::u32string(seg_id.first));
       }
 
       std::string utf8_token;
@@ -727,43 +739,44 @@ std::vector<int64_t> KernelBpeTokenizer::SpmTokenize(ustring& input, int64_t max
       offset += source_length;
     };
 
-    // Cut the text only where no merge can join the two sides, so that the tokens are the same as after merging the
-    // whole segment at once.
-    const std::u32string_view text(ustr);
-    for (size_t begin = 0, end = 0; begin < text.length() && res.size() < max_length; begin = end) {
-      do {
-        ++end;
-      } while (end < text.length() && !bbpe_tokenizer_->CanSplitBetween(text[end - 1], text[end]));
-      const auto word = text.substr(begin, end - begin);
-      PROFILE_INCREMENT(pretokens_count, 1);
+    // Besides the Split steps of tokenizer.json, cut the text only where no merge can join the two sides, so that the
+    // tokens are the same as after merging everything in between at once.
+    for (const std::u32string_view text : SplitInSequence(cached_splitters_->seq_splitters, std::move(ustr))) {
+      for (size_t begin = 0, end = 0; begin < text.length() && res.size() < max_length; begin = end) {
+        do {
+          ++end;
+        } while (end < text.length() && !bbpe_tokenizer_->CanSplitBetween(text[end - 1], text[end]));
+        const auto word = text.substr(begin, end - begin);
+        PROFILE_INCREMENT(pretokens_count, 1);
 
-      byte_list.clear();
-      ustring::ToUTF8Into(word, utf8_token);
-      const auto id = bbpe_tokenizer_->GetTokenId(utf8_token);
-      if (bbpe_tokenizer_->IsKnownMergeResult(id)) {
-        byte_list.emplace_back(id, ort_extensions::narrow<uint32_t>(utf8_token.length()));
-      } else {
-        {
-          PROFILE_SCOPE(byte_encode_ns);
-          for (char32_t ch : word) {
-            SpmEncodeChar(ch, byte_list);
+        byte_list.clear();
+        ustring::ToUTF8Into(word, utf8_token);
+        const auto id = bbpe_tokenizer_->GetTokenId(utf8_token);
+        if (bbpe_tokenizer_->IsKnownMergeResult(id)) {
+          byte_list.emplace_back(id, ort_extensions::narrow<uint32_t>(utf8_token.length()));
+        } else {
+          {
+            PROFILE_SCOPE(byte_encode_ns);
+            for (char32_t ch : word) {
+              SpmEncodeChar(ch, byte_list);
+            }
+          }
+          PROFILE_SCOPE(bpe_merge_ns);
+          PROFILE_INCREMENT(bpe_calls_count, 1);
+          bbpe_tokenizer_->MergeByRank(byte_list, merge_buffer);
+          // Not for a single character: "\n" and the text "<0x0A>" have the same id, but only the first one is that
+          // token.
+          if (word.length() > 1 && byte_list.size() == 1 && byte_list.front().first == id) {
+            bbpe_tokenizer_->SetKnownMergeResult(id);
           }
         }
-        PROFILE_SCOPE(bpe_merge_ns);
-        PROFILE_INCREMENT(bpe_calls_count, 1);
-        bbpe_tokenizer_->MergeByRank(byte_list, merge_buffer);
-        // Not for a single character: "\n" and the text "<0x0A>" have the same id, but only the first one is that
-        // token.
-        if (word.length() > 1 && byte_list.size() == 1 && byte_list.front().first == id) {
-          bbpe_tokenizer_->SetKnownMergeResult(id);
-        }
-      }
 
-      for (const auto& p : byte_list) {
-        if (res.size() >= max_length) break;
-        res.push_back(p.first);
-        if (compute_offset_mapping) {
-          append_offset_mapping(static_cast<size_t>(p.second));
+        for (const auto& p : byte_list) {
+          if (res.size() >= max_length) break;
+          res.push_back(p.first);
+          if (compute_offset_mapping) {
+            append_offset_mapping(static_cast<size_t>(p.second));
+          }
         }
       }
     }

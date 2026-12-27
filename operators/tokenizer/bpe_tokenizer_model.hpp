@@ -72,7 +72,9 @@ class BpeModel {
       }
 
       if (pre_token_type == "Metaspace") {
-        prepend_scheme_ = node_pre_tokenizer->value("prepend_scheme", "always");
+        // older files have only add_prefix_space
+        prepend_scheme_ = node_pre_tokenizer->value(
+            "prepend_scheme", node_pre_tokenizer->value("add_prefix_space", true) ? "always" : "never");
         metaspace_split_ = node_pre_tokenizer->value("split", true);
       }
 
@@ -611,6 +613,9 @@ class BpeModel {
     return first_char != U'\u2581' && (prepend_scheme_ == "always" || (prepend_scheme_ == "first" && at_text_start));
   }
 
+  // With Metaspace only the first "▁" of the text is a prefix that decoding has to remove
+  bool HasMetaspace() const { return !prepend_scheme_.empty(); }
+
   // Records which characters are next to each other in some piece, see CanSplitBetween
   void PrepareSpmMerges() {
     known_merge_results_ = std::vector<std::atomic<bool>>(id2token_map_.size());
@@ -653,12 +658,15 @@ class BpeModel {
 
   const std::vector<SequencePreTokenizerStep>& GetSequenceSteps() const { return sequence_steps_; }
 
-  std::string GetPreTokenizerRegex(const std::string& model_name, bool spm_model = false) const {
+  // The pattern of a single Split pre-tokenizer in tokenizer.json, empty without one
+  const std::string& GetSplitRegex() const { return pre_tokenizer_regex_; }
+
+  std::string GetPreTokenizerRegex(const std::string& model_name) const {
     if (!pre_tokenizer_regex_.empty()) {
       return pre_tokenizer_regex_;
     }
 
-    if (model_name == "Llama" || spm_model) {
+    if (model_name == "Llama") {
       return bpe::PreTokenizerWithRegEx::LLAMA_REGEX_PATTERN;
     }
 

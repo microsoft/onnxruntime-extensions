@@ -42,6 +42,7 @@ class BpeStreamingDecoder : public KernelBpeDecoder {
     skip_special_tokens_ = 1;
     // en_normalization_ = 0;
     add_dummy_prefix_ = encoder.GetAddDummyPrefix();
+    metaspace_ = tok_model.HasMetaspace();
     eos_token_id_ = encoder.GetEncoder().GetTokenId(tok_config.eos_token_);
 
     tok_config_ = ptr_config;
@@ -127,7 +128,7 @@ class BpeStreamingDecoder : public KernelBpeDecoder {
     return {};
   }
 
-  OrtxStatus SpmId2Token(extTokenId_t id, std::string& token, bool& f_special_last) const {
+  OrtxStatus SpmId2Token(extTokenId_t id, std::string& token, bool& f_special_last, bool& text_started) const {
     bool f_special = false;
     if (added_tokens_.count(id)) {
       f_special = all_special_ids_.count(id) ? true : false;
@@ -145,10 +146,11 @@ class BpeStreamingDecoder : public KernelBpeDecoder {
       }
     }
 
-    if (!token.empty() && token[0] == ' ' && f_special_last && add_dummy_prefix_) {
+    if (!token.empty() && token[0] == ' ' && f_special_last && add_dummy_prefix_ && !(metaspace_ && text_started)) {
       token = token.substr(1);
     }
 
+    text_started |= !f_special;
     f_special_last = f_special;
     return {};
   }
@@ -167,9 +169,8 @@ class BpeStreamingDecoder : public KernelBpeDecoder {
     bool f_special = bpe_state->f_special_last_;  // [Spm]Id2Token needs the last state
     bool f_special_last = bpe_state->f_special_last_;
 
-    auto status = spm_model_
-                  ? SpmId2Token(id, token, f_special)
-                  : Id2Token(id, token, skip_special_tokens, f_special);
+    auto status = spm_model_ ? SpmId2Token(id, token, f_special, bpe_state->text_started_)
+                             : Id2Token(id, token, skip_special_tokens, f_special);
 
     if (status.IsOk()) {
       if (bpe_state_ptr) {
@@ -225,15 +226,15 @@ class BpeStreamingDecoder : public KernelBpeDecoder {
 
     for (auto n = string_batch; n > 0; n--) {
       bool f_special_last = false;
+      bool text_started = false;
       std::string text;
 
       for (size_t tok_idx = 0; tok_idx < seq_len; ++tok_idx) {
         const auto id = ort_extensions::narrow<extTokenId_t>(*(p_ids + tok_idx));
         std::string decoded_token;
 
-        auto status = spm_model_
-                      ? SpmId2Token(id, decoded_token, f_special_last)
-                      : Id2Token(id, decoded_token, skip_special_tokens, f_special_last);
+        auto status = spm_model_ ? SpmId2Token(id, decoded_token, f_special_last, text_started)
+                                 : Id2Token(id, decoded_token, skip_special_tokens, f_special_last);
 
         if (!status.IsOk()) {
           return status;
@@ -292,5 +293,6 @@ class BpeStreamingDecoder : public KernelBpeDecoder {
   extTokenId_t eos_token_id_{0};
   bool spm_model_{};
   bool add_dummy_prefix_{};
+  bool metaspace_{};
   std::shared_ptr<ort_extensions::TokenJsonConfig const> tok_config_;
 };

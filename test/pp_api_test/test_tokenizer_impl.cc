@@ -1324,23 +1324,45 @@ TEST(OrtxTokenizerTest, MetaspacePrependSchemeFirst) {
   std::vector<std::vector<extTokenId_t>> token_ids;
   ASSERT_TRUE(tokenizer.Tokenize({"Hi[INST]Hi[INST] Hi", " Hi"}, token_ids, false).IsOk());
   EXPECT_EQ(token_ids, (std::vector<std::vector<extTokenId_t>>{{6, 1, 5, 1, 6}, {6}}));
+
+  // decoding "▁[INST]▁Hi[INST]▁Hi[INST]Hi" removes only the first space
+  std::vector<extTokenId_t> ids = {1, 2, 1, 6, 1, 6, 1, 5};
+  std::vector<std::string> text;
+  ASSERT_TRUE(tokenizer.Detokenize({ort_extensions::span<extTokenId_t const>(ids)}, text).IsOk());
+  EXPECT_EQ(text[0], " Hi HiHi");
+  std::unique_ptr<ort_extensions::TokenizerDecodingState> state;
+  std::string streamed;
+  for (const auto id : ids) {
+    std::string token;
+    ASSERT_TRUE(tokenizer.Id2Token(id, token, state).IsOk());
+    streamed += token;
+  }
+  EXPECT_EQ(streamed, " Hi HiHi");
 }
 
-// mmBERT's tokenizer.json: Metaspace adds the first "▁" although no decoder strips it again, and with "split", which is
-// the default, it cuts in front of every "▁", so that the merge "a ▁" is never used
-TEST(OrtxTokenizerTest, MetaspaceSplit) {
+// The pre-tokenizer in tokenizer.json decides about the first "▁" and where the text is cut, no merge crosses a cut.
+// mmBERT has the first one: no decoder strips the "▁" again, and "split" is true by default.
+TEST(OrtxTokenizerTest, SpmPreTokenizers) {
   const std::string config = R"({"tokenizer_class":"PreTrainedTokenizerFast","unk_token":"<unk>"})";
-  const std::string head = R"({"pre_tokenizer":{"type":"Metaspace","replacement":"▁","add_prefix_space":true)";
-  const std::string tail = R"(},
+  const std::string tail = R"(,
     "decoder":{"type":"Sequence","decoders":[{"type":"Replace","pattern":{"String":"▁"},"content":" "}]},
     "model":{"type":"BPE","unk_token":"<unk>",
       "vocab":{"<unk>":0,"▁":1,"a":2,"b":3,"a▁":4,"▁b":5,"▁a":6},"merges":["a ▁","▁ b","▁ a"]}
   })";
+  const std::string metaspace = R"({"type":"Metaspace","replacement":"▁","add_prefix_space":)";
+  const std::string split = R"({"type":"Split","pattern":{"Regex":"a|[^a]+"},"behavior":"Isolated","invert":false})";
   const std::vector<std::pair<std::string, std::vector<extTokenId_t>>> cases = {
-      {"", {6, 5}}, {R"(,"split":true)", {6, 5}}, {R"(,"split":false)", {1, 4, 3}}};
-  for (const auto& [split, ids] : cases) {
-    SCOPED_TRACE(split);
-    const std::string model = head + split + tail;
+      {metaspace + "true}", {6, 5}},
+      {metaspace + R"(true,"split":true})", {6, 5}},
+      {metaspace + R"(true,"split":false})", {1, 4, 3}},
+      {metaspace + "false}", {2, 5}},
+      {split, {2, 5}},
+      {R"({"type":"Sequence","pretokenizers":[)" + split + "]}", {2, 5}},
+      {"null", {4, 3}},
+  };
+  for (const auto& [pre_tokenizer, ids] : cases) {
+    SCOPED_TRACE(pre_tokenizer);
+    const std::string model = R"({"pre_tokenizer":)" + pre_tokenizer + tail;
     ort_extensions::TokenizerImpl tokenizer;
     const auto status = tokenizer.Load(OrtxTokenizerBlob(config, model));
     ASSERT_TRUE(status.IsOk()) << status.ToString();
