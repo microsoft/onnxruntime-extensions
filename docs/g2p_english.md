@@ -106,7 +106,7 @@ pinned patterns need. A pattern that exceeds either limit fails the request with
 
 - `shared/api/g2p_tokenizer.*`: public wrapper and the `POSTagger` function type.
 - `shared/api/g2p_vocab_lookup.*`: Kokoro vocabulary lookup (`ToVocabInputIds`).
-- `operators/tokenizer/g2p_transformer/`:
+- `operators/tokenizer/g2p_tokenizer/`:
   - `g2p_transformer.*`: the `G2PTransformer` interface (`Phonemize`) and
     `CreateG2PTransformer`, which picks the language for a locale.
   - `g2p_transformer_english.cc`: the English pipeline, in Misaki's order.

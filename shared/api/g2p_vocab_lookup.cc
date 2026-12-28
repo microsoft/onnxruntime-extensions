@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "op_def_struct.h"
-#include "tokenizer/g2p_transformer/g2p_utils.h"
+#include "tokenizer/g2p_tokenizer/g2p_utils.h"
 
 namespace ort_extensions {
 namespace {

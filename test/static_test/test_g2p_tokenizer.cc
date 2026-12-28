@@ -4,8 +4,8 @@
 #include "g2p_tokenizer.h"
 #include "g2p_vocab_lookup.h"
 #include "c_api_utils.hpp"
-#include "tokenizer/g2p_transformer/g2p_transformer.h"
-#include "tokenizer/g2p_transformer/g2p_utils.h"
+#include "tokenizer/g2p_tokenizer/g2p_transformer.h"
+#include "tokenizer/g2p_tokenizer/g2p_utils.h"
 #include "gtest/gtest.h"
 
 #include <chrono>

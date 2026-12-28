@@ -213,7 +213,7 @@ if(OCOS_ENABLE_G2P AND EXISTS "${TEST_SRC_DIR}/data/g2p_english/manifest.json")
       LIBRARIES ortcustomops pcre2-8-static utf8proc
       TEST_DATA_DIRECTORIES ${TEST_SRC_DIR}/data)
     target_include_directories(g2p_english_test PRIVATE
-      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_transformer")
+      "${PROJECT_SOURCE_DIR}/operators/tokenizer/g2p_tokenizer")
   endblock()
 elseif(OCOS_ENABLE_G2P)
   message(STATUS "English G2P tests require deployed linguistic resources in test/data/g2p_english; no POS model or ONNX Runtime library is needed.")

@@ -8,8 +8,8 @@
 
 #include "g2p_vocab_lookup.h"
 #include "op_def_struct.h"
-#include "tokenizer/g2p_transformer/g2p_transformer.h"
-#include "tokenizer/g2p_transformer/g2p_utils.h"
+#include "tokenizer/g2p_tokenizer/g2p_transformer.h"
+#include "tokenizer/g2p_tokenizer/g2p_utils.h"
 
 namespace ort_extensions {
 
