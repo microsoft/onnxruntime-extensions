@@ -3,6 +3,7 @@
 // spaCy/Thinc-compatible tokenization and feature extraction (MIT).
 
 #include "pos_tokenizer.h"
+#include "spacy_patterns.h"
 
 #include <algorithm>
 #include <array>
@@ -80,12 +81,13 @@ Text WordShape(View text, const Unicode& unicode) {
 POSTokenizer::POSTokenizer(const std::filesystem::path& directory, const Unicode& unicode)
     : POSTokenizer(unicode, G2PUtils::LoadJson(directory / "tokenizer.json")) {}
 
+// The affix, infix, and URL patterns are compiled in (spacy_patterns.h); tokenizer.json supplies the data tables.
 POSTokenizer::POSTokenizer(const Unicode& unicode, const Json& config)
     : unicode_(unicode),
-      prefix_(config.at("prefix").get<std::string>()),
-      suffix_(config.at("suffix").get<std::string>()),
-      infix_(config.at("infix").get<std::string>()),
-      url_(config.at("url").get<std::string>()) {
+      prefix_(std::string(kSpacyPrefix)),
+      suffix_(std::string(kSpacySuffix)),
+      infix_(std::string(kSpacyInfix)),
+      url_(std::string(kSpacyUrl)) {
   const auto& embeddings = config.at("embeddings");
   const auto& labels = config.at("labels");
   if (!embeddings.is_array() || embeddings.size() != embeddings_.size() ||
@@ -203,9 +205,10 @@ void POSTokenizer::SplitAffixes(std::vector<SpacyToken>& tokens, Utf8Text span, 
   for (auto i = suffixes.rbegin(); i != suffixes.rend(); ++i) Emit(tokens, G2PUtils::FromUtf8(*i));
 }
 
-// Equivalent to suffix_.Find(value) for spaCy's suffix patterns: every alternative matches at most a few code points
-// except `\.\.+$`, which also matches the tail of any longer match. Searching only the tail, and widening the window
-// only while the match reaches its start, keeps runs of punctuation linear instead of rescanning the span per suffix.
+// Equivalent to suffix_.Find(value) for spaCy's suffix patterns (kSpacySuffix): every alternative matches at most a few
+// code points except `\.\.+$`, which also matches the tail of any longer match. Searching only the tail, and widening
+// the window only while the match reaches its start, keeps runs of punctuation linear instead of rescanning the span
+// per suffix.
 std::optional<RegexMatch> POSTokenizer::FindSuffix(const Utf8Text& value) const {
   size_t start = value.size(), stepped = 0;
   for (size_t window = 16;; window *= 2) {

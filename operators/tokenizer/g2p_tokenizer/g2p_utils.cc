@@ -180,9 +180,10 @@ auto AllocateMatchData(pcre2_code* code) {
 
 using MatchContext = std::unique_ptr<pcre2_match_context, decltype(&pcre2_match_context_free)>;
 
-// Measured on the English resources, a search needs at most about 3 match steps per searched byte and 1 KiB of
-// heap. These limits leave over 5x headroom, so a pathological pattern from the model package fails instead of
-// running for minutes or allocating gigabytes (PCRE2's defaults are 10,000,000 steps and about 20 GB).
+// Measured on the English patterns, a search needs at most about 3 match steps per searched byte and 1 KiB of heap.
+// These limits leave over 5x headroom (PCRE2's defaults are 10,000,000 steps and about 20 GB). PCRE2 applies the step
+// limit at each start position, so it stops runaway backtracking rather than a long search; the compiled-in patterns
+// keep searches linear.
 constexpr uint32_t kHeapLimitKiB = 4096;
 uint32_t StepLimit(size_t searched_bytes) {
   return static_cast<uint32_t>((std::min<uint64_t>)(10000 + 16 * static_cast<uint64_t>(searched_bytes), UINT32_MAX));
@@ -271,10 +272,13 @@ Regex::Regex(Regex&&) noexcept = default;
 Regex& Regex::operator=(Regex&&) noexcept = default;
 
 Regex::Regex(const std::string& expression) : impl_(std::make_unique<Impl>()) {
+  // The Unicode tables G2P parity was verified with. For \p{L}, \p{Lu}, \p{Ll}, \p{N}, and \d, PCRE2 10.50's Unicode
+  // 17.0 differs from the resources' Unicode 15.0.0 only in characters assigned since then and in U+0295, which is no
+  // longer a lowercase letter.
   std::array<char, 32> unicode_version{};
   if (pcre2_config(PCRE2_CONFIG_UNICODE_VERSION, unicode_version.data()) < 0 ||
-      std::string(unicode_version.data()) != "15.0.0") {
-    throw std::invalid_argument("G2P: PCRE2 Unicode version must be 15.0.0");
+      std::string(unicode_version.data()) != "17.0.0") {
+    throw std::invalid_argument("G2P: PCRE2 Unicode version must be 17.0.0");
   }
   int error = 0;
   PCRE2_SIZE offset = 0;

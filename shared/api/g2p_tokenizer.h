@@ -25,8 +25,9 @@ namespace ort_extensions {
 using POSTagger =
     std::function<OrtxStatus(const Ort::Custom::Tensor<int64_t>& features, Ort::Custom::Tensor<float>& scores)>;
 
-// Kokoro text preprocessing: text -> phonemes -> Kokoro input IDs. Extensions does not run models, so languages whose
-// G2P needs POS tags (English) call the host's POSTagger.
+// Kokoro's text preprocessing: text -> phonemes -> Kokoro input IDs. It is specific to Kokoro, not a general TTS front
+// end: the IDs, vocabulary, and length limit come from the Kokoro checkpoint's config.json. Extensions does not run
+// models, so languages whose G2P needs POS tags (English) call the host's POSTagger.
 class G2PTokenizer {
  public:
   G2PTokenizer();
@@ -41,8 +42,9 @@ class G2PTokenizer {
   OrtxStatus Init(std::string_view locale, const std::filesystem::path& g2p_resources,
                   const std::filesystem::path& model_config, POSTagger pos_tagger = {});
 
-  // input_ids must be an unallocated CPU tensor with a live allocator; it receives int64[1, M + 2]. Calls may run
-  // concurrently.
+  // input_ids must be an unallocated CPU tensor with a live allocator; it receives int64[1, M + 2]. Words that G2P
+  // cannot pronounce are dropped; if none can be, input_ids holds only the two pad IDs and Kokoro produces no speech.
+  // An eSpeak fallback for such words, as in Misaki, will be added later. Calls may run concurrently.
   OrtxStatus Compute(std::string_view text, Ort::Custom::Tensor<int64_t>& input_ids) const;
 
  private:

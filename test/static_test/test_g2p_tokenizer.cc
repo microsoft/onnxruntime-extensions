@@ -97,6 +97,13 @@ TEST(G2PTokenizer, EnglishRequiresAPOSTagger) {
   EXPECT_FALSE(transformer);
 }
 
+TEST(G2PUtils, WithStatusReportsThrowsOfAnyTypeAsAStatus) {
+  // A host callback such as the POS tagger may throw something that is not a std::exception.
+  const auto status = g2p::G2PUtils::WithStatus([]() -> OrtxStatus { throw 42; });
+  EXPECT_EQ(status.Code(), kOrtxErrorInternal);
+  EXPECT_STRNE(status.Message(), "");
+}
+
 TEST_F(G2PVocabLookupTest, MapsUnicodeSparseIdsAndFiltersOnlyUnknownSymbols) {
   Write(R"({"vocab":{"h":50,"\u0259":83,"l":54,"\u02c8":156,"O":31," ":16,"!":5,"x":0},
             "n_token":178,"plbert":{"max_position_embeddings":512}})");

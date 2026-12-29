@@ -60,6 +60,9 @@ class G2PUtils {
       return {kOrtxErrorOutOfMemory, error.what()};
     } catch (const std::exception& error) {
       return {kOrtxErrorInternal, error.what()};
+    } catch (...) {
+      // A host callback, such as the POS tagger, may throw something other than a std::exception.
+      return {kOrtxErrorInternal, "G2P: unknown exception"};
     }
   }
 };

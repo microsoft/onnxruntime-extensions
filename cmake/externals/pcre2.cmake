@@ -14,8 +14,8 @@ if(NOT TARGET pcre2-8-static)
     set(PCRE2_BUILD_TESTS OFF)
     set(PCRE2_STATIC_PIC ON)
     FetchContent_Declare(pcre2
-      URL https://codeload.github.com/PCRE2Project/pcre2/zip/refs/tags/pcre2-10.44
-      URL_HASH SHA256=2d87bd1700bd1993ddea7c56aad2b0373ac2b3d52d9cc78842a6d061ffaf0925
+      URL https://codeload.github.com/PCRE2Project/pcre2/zip/refs/tags/pcre2-10.50
+      URL_HASH SHA256=d2a5fc2080e1addb859ea87b034bd153b32a65c4941903223bf7cfefbbe7a844
       EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(pcre2)
   endblock()

@@ -1,7 +1,9 @@
 # G2P tokenizer
 
 `G2PTokenizer` converts English text (`en-US` or `en-GB`) into Kokoro input IDs.
-It is a C++ port of [Misaki](https://github.com/hexgrad/misaki) at
+It is specific to Kokoro, not a general text-to-speech front end: the IDs, the
+vocabulary, and the length limit come from the Kokoro checkpoint's
+`config.json`. It is a C++ port of [Misaki](https://github.com/hexgrad/misaki) at
 `e820629b96334db28227df37f280e4836d46fadb`, configured the way Kokoro uses it.
 Misaki's spaCy POS tagger is a small neural network. Extensions does not run
 models, so the host passes `Init` a function that runs `tagger.onnx`, and
@@ -15,17 +17,21 @@ Extensions does not create an ORT session, download files, or need Python.
 
 ## Building
 
-Configure with `-DOCOS_ENABLE_G2P=ON`. It is off by default and on in the
-`ort_genai` preset. It adds PCRE2 10.44 and utf8proc 2.8.0; both must provide
-Unicode 15.0.0.
+G2P is on by default; configure with `-DOCOS_ENABLE_G2P=OFF` to leave it out.
+Presets and selected-operator builds start with every operator off, so they
+include G2P only if they turn it on, as the `ort_genai` preset does. G2P adds
+PCRE2 10.50 and utf8proc 2.8.0. utf8proc's normalization data and the resources
+are Unicode 15.0.0. PCRE2's tables are Unicode 17.0; for the properties the
+patterns use, they differ only in characters assigned after Unicode 15.0 and in
+U+0295 (ʕ), which is no longer a lowercase letter.
 
 Like the other tokenizers, G2P requires C++ exceptions. When Extensions is built
 inside an ONNX Runtime build with exceptions disabled, enabling G2P turns
 exceptions on for Extensions, as the other tokenizers do. Invalid input (bad
-UTF-8, text over spaCy's limit, invalid POS scores, too many phoneme IDs) is
-returned as an `OrtxStatus` without throwing. Exceptions are used only for
-corrupt resources and internal failures, and the public methods convert them to
-`OrtxStatus`.
+UTF-8, text over spaCy's limit or the work budget below, invalid POS scores, too
+many phoneme IDs) is returned as an `OrtxStatus` without throwing. Exceptions are
+used only for corrupt resources and internal failures, and the public methods
+convert them, and anything the tagger throws, to `OrtxStatus`.
 
 ## Usage
 
@@ -56,7 +62,15 @@ status = tokenizer.Compute("The apple and the banana.", input_ids);  // int64[1,
   with `Compute`.
 - The output tensor must be unallocated. On failure, discard it.
 - Empty text skips the tagger; the IDs are `{0, 0}`.
-- More than 510 mapped IDs is an error; there is no chunking or truncation.
+- More than 510 mapped IDs (Kokoro's `plbert.max_position_embeddings` minus
+  the two pad IDs) is an error; there is no chunking or truncation.
+- Text joined without spaces, such as `state-of-the-art` or a URL, is
+  pronounced by trying runs of its pieces against the dictionaries, longest
+  first, so the work grows with the cube of the piece count. Each request may
+  pass the dictionaries 64 code points per code point of text, and at least
+  1,048,576; past that, `Compute` fails with `kOrtxErrorOutOfRange` instead of
+  stalling. Ordinary sentences use a few thousand, and a 233-character URL
+  about 240,000.
 
 ## Kokoro behavior
 
@@ -65,9 +79,11 @@ The phonemes match Kokoro's `KPipeline` with Misaki's default version,
 lookup maps each code point, skips symbols missing from the vocabulary, and adds
 ID `0` at both ends.
 
-There is no eSpeak fallback: words that neither the dictionaries nor the rules
-resolve produce no phonemes. Kokoro behaves the same way when eSpeak is not
-installed.
+Words that neither the dictionaries nor the rules resolve are dropped: they
+produce no phonemes and no IDs. If nothing in the text resolves, `Compute`
+returns only the pad IDs `{0, 0}`, and Kokoro produces no audio. Misaki can fall
+back to eSpeak for such words; that fallback is not implemented yet and will be
+added later. Kokoro behaves the same way when eSpeak is not installed.
 
 ### Differences from Misaki
 
@@ -75,7 +91,9 @@ These Misaki bugs are fixed rather than reproduced:
 
 - An annotation applies to its own word. Misaki shifts it one token left for
   each preceding whitespace token, so in `Say  hello [world](/…/)` it replaces
-  "hello".
+  "hello". When one spaCy token spans two annotated words, it keeps the first
+  annotation, as in Misaki, but Misaki also moves the second annotation onto
+  the next word: in `[foo](/x/)[bar](/y/) cat`, it replaces "cat" with `y`.
 - A stress annotation must be exactly an integer or `±0.5`. Misaki also accepts
   a trailing newline. Integers beyond ±10 behave like ±10.
 - Integers past num2words' range (about 306 digits) are read digit by digit
@@ -86,7 +104,9 @@ These Misaki bugs are fixed rather than reproduced:
   with the integer `0`, so it never matches.
 
 Tokenization matches spaCy, but a run of punctuation is linear rather than
-quadratic: spaCy rescans the whole span for every suffix it strips.
+quadratic: spaCy rescans the whole span for every suffix it strips. Likewise,
+link parsing, annotation alignment, and folding annotated spans are linear here
+and quadratic in Misaki.
 
 ## Resources
 
@@ -97,10 +117,16 @@ labels, and hash settings), `numbers.json`, and the accent's `*.gold.json` and
 pinned spaCy 3.8.5, `en_core_web_sm` 3.8.0, Unicode, and Misaki versions. The
 matching `tagger.onnx` is loaded only by the host.
 
-The tokenizer regexes come from `tokenizer.json`. Each search is limited to
-10,000 + 16 × (searched bytes) match steps and 4 MiB of heap, over 5× what the
-pinned patterns need. A pattern that exceeds either limit fails the request with
-`kOrtxErrorOutOfRange` instead of running for minutes.
+spaCy's prefix, suffix, infix, and URL patterns are compiled into Extensions
+([spacy_patterns.h](../operators/tokenizer/g2p_tokenizer/spacy_patterns.h),
+about 21 KB), so a model package cannot change them; `tokenizer.json`'s
+`prefix`, `suffix`, `infix`, and `url` keys are ignored. PCRE2 limits each match
+attempt to 10,000 + 16 × (searched bytes) steps and 4 MiB of heap, over 5× what
+these patterns need, and a search past either limit fails the request with
+`kOrtxErrorOutOfRange`. PCRE2 applies the step limit at each start position, so
+it bounds backtracking rather than a whole search; the patterns keep searches
+linear (prefix and URL patterns are anchored, and suffix searches use a fixed
+window).
 
 ## Components
 
@@ -111,13 +137,14 @@ pinned patterns need. A pattern that exceeds either limit fails the request with
     `CreateG2PTransformer`, which picks the language for a locale.
   - `g2p_transformer_english.cc`: the English pipeline, in Misaki's order.
   - `pos_tokenizer.*`: spaCy tokenization, tagger features, and tags.
+  - `spacy_patterns.h`: spaCy's tokenizer patterns.
   - `pronunciation.*`: dictionaries, numbers, and stress.
   - `g2p_utils.*`: UTF-8, Python string semantics, regexes, and JSON loading.
 
 ## Tests
 
-`ocos_test` covers the vocabulary lookup and the missing-tagger check, and runs
-in CI without resources.
+`ocos_test` covers the vocabulary lookup, the missing-tagger check, and status
+conversion of exceptions, and runs in CI without resources.
 
 `g2p_english_test` needs the deployed resources in `test/data/g2p_english` and
 is configured only when they exist. It checks:
@@ -129,6 +156,8 @@ is configured only when they exist. It checks:
   checks the features and returns one-hot scores for the recorded tags, so no
   model runs.
 - The fixed Misaki bugs above, and long affix runs against spaCy's tokens.
+- Two annotations on one spaCy token, and long compounds, annotations, and
+  links that used to take superlinear time.
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test

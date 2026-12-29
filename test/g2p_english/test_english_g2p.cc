@@ -198,6 +198,40 @@ TEST(EnglishG2P, CorrectsMisakiBugs) {
             "fˈɔɹ sˈɪks");
   // All-zero cents are still currency.
   EXPECT_EQ(phonemes("$5.000", {"$", "CD"}), "fˈIv dˈɑləɹz");
+  // Misaki moves an annotation onto the next word when an earlier spaCy token spans two annotated words.
+  EXPECT_EQ(phonemes("[foo](/x/)[bar](/y/) cat", {"NN", "NN"}), "x kˈæt");
+}
+
+TEST(EnglishG2P, KeepsTheFirstAnnotationOfASharedToken) {
+  // [foo](/x/)[bar](/y/) is one spaCy token; Misaki e820629 keeps x.
+  const auto g2p = English(false, [](const ortc::Tensor<int64_t>&, ortc::Tensor<float>& scores) {
+    return WriteScores(Json(std::vector<std::string>{"NN"}), scores);
+  });
+  EXPECT_EQ(Phonemes(*g2p, "[foo](/x/)[bar](/y/)"), "x");
+}
+
+TEST(EnglishG2P, BoundsTheWorkOfLongUnspacedOrAnnotatedText) {
+  auto tag = std::string("NN");
+  const auto g2p = English(false, [&](const ortc::Tensor<int64_t>& features, ortc::Tensor<float>& scores) {
+    return WriteScores(Json(std::vector<std::string>(static_cast<size_t>(features.Shape()[0]), tag)), scores);
+  });
+  const auto repeat = [](std::string_view unit, size_t count) {
+    std::string text;
+    for (size_t i = 0; i < count; ++i) text += unit;
+    return text;
+  };
+  std::string phonemes;
+  // Compound lookups grow with the cube of the piece count: 600 bytes of this took 2 seconds, and 12 KB would take
+  // hours. An ordinary long compound stays far within the budget.
+  EXPECT_EQ(g2p->Phonemize(repeat("zzyzx_", 2000), phonemes).Code(), kOrtxErrorOutOfRange);
+  EXPECT_TRUE(
+      g2p->Phonemize("https://www.example.com/some/long-path/to/a_page-name.html?query=value&id=123", phonemes).IsOk());
+  // These were quadratic: each annotation scanned every token, folding an annotated span rebuilt its text for every
+  // token, and an unclosed link rescanned the text from every '['.
+  EXPECT_EQ(Phonemes(*g2p, repeat("[a](/b/) ", 20000)), repeat("b ", 19999) + "b");
+  EXPECT_EQ(Phonemes(*g2p, "[" + repeat("a ", 20000) + "](/x/)"), "x");
+  tag = "-LRB-";
+  EXPECT_EQ(Phonemes(*g2p, repeat("[", 50000) + "])"), std::string(50002, '('));
 }
 
 TEST(EnglishG2P, SplitsLongAffixRunsLikeSpacy) {

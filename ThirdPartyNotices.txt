@@ -115,11 +115,12 @@ Unicode and the Unicode logo are trademarks of Unicode, Inc., and may be
 registered in some jurisdictions. All other trademarks and registered
 trademarks mentioned herein are the property of their respective owners.
 
-PCRE2 10.44 (basic library)
+PCRE2 10.50 (basic library)
 --------------------------
 https://github.com/PCRE2Project/pcre2
 
-Copyright (c) 1997-2024 University of Cambridge
+Copyright (c) 1997-2007 University of Cambridge
+Copyright (c) 2007-2024 Philip Hazel
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

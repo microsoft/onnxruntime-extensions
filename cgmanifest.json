@@ -35,10 +35,10 @@
       "component": {
         "type": "git",
         "git": {
-          "commitHash": "6ae58beca071f13ccfed31d03b3f479ab520639b",
+          "commitHash": "0553d50c83f3862d5100518110f83ff7f7fe3e49",
           "repositoryUrl": "https://github.com/PCRE2Project/pcre2.git"
         },
-        "comments": "PCRE2 10.44, English G2P Unicode regular expressions."
+        "comments": "PCRE2 10.50, English G2P Unicode regular expressions."
       }
     },
     {
