@@ -1215,69 +1215,6 @@ TEST(OrtxTokenizerTest, SpmOffsetMappingMatchesTokenIds) {
   EXPECT_EQ(std::vector<int64_t>(offsets, offsets + offset_mapping.NumberOfElement()), expected_offsets);
 }
 
-// Regression test: batched detokenization with batch >= 2 must not read past the
-// token ID buffer. Previously the inner loop used the total tensor element count
-// instead of the per-row sequence length as its bound.
-TEST(OrtxTokenizerTest, BpeDecoderBatchedDetokenize) {
-  auto tokenizer = std::make_unique<ort_extensions::TokenizerImpl>();
-  auto status = tokenizer->Load("data/phi-2");
-  ASSERT_TRUE(status.IsOk()) << status.ToString();
-
-  // Two different rows of token IDs to verify row boundaries are respected.
-  std::vector<extTokenId_t> row1 = {1212, 318, 257, 1332, 13};   // "This is a test."
-  std::vector<extTokenId_t> row2 = {15496, 995, 0};               // "Hello world!"
-  std::vector<ort_extensions::span<extTokenId_t const>> batch = {row1, row2};
-
-  std::vector<std::string> out_text;
-  status = tokenizer->Detokenize(batch, out_text);
-  ASSERT_TRUE(status.IsOk()) << status.ToString();
-  ASSERT_EQ(out_text.size(), 2u);
-  EXPECT_EQ(out_text[0], "This is a test.");
-  EXPECT_NE(out_text[0], out_text[1]);
-}
-
-// "\r" in a merge is a part of the token. Without it the merge ") ;\r" replaces the rank of the merge ") ;", so texts
-// without any "\r" are affected too. Expected ids were generated with AutoTokenizer.from_pretrained
-TEST(OrtxTokenizerTest, MergesWithCarriageReturn) {
-  struct Case {
-    const char* path;
-    const char* text;
-    std::vector<extTokenId_t> ids;
-  };
-  const std::vector<Case> cases = {
-      {"data/phi-3-mini", "(',", {313, 742}},
-      {"data/phi-3-mini", "a;\r\nb", {263, 2104, 13, 29890}},
-      {"data/gemma", ")}'", {4596, 235303}},
-      {"data/gemma", "\\](", {663, 235278}},
-  };
-  for (const auto& c : cases) {
-    SCOPED_TRACE(std::string(c.path) + ": " + c.text);
-    ort_extensions::TokenizerImpl tokenizer;
-    const auto status = tokenizer.Load(c.path);
-    ASSERT_TRUE(status.IsOk()) << status.ToString();
-    std::vector<std::vector<extTokenId_t>> token_ids;
-    ASSERT_TRUE(tokenizer.Tokenize({c.text}, token_ids, false).IsOk());
-    EXPECT_EQ(token_ids[0], c.ids);
-  }
-}
-
-// The same for merges that are given as text, which can also come from a file with "\r\n" line ends
-TEST(OrtxTokenizerTest, MergesTextWithCarriageReturn) {
-  const std::string vocab = R"({"<unk>":0,"a":1,";":2,"\r":3,";\r":4,"a;":5,"aa":6})";
-  for (const std::string merges : {"a a\n; \r\na ;", "#version: 0.2\r\na a\r\n; \r\r\na ;\r\n"}) {
-    std::istringstream vocab_stream(vocab);
-    std::istringstream merges_stream(merges);
-    ort_extensions::BpeModel model;
-    ASSERT_TRUE(model.Load(vocab_stream, merges_stream, "<unk>", nullptr, false).IsOk());
-    std::vector<std::pair<uint32_t, uint32_t>> with_cr = {{1, 1}, {2, 1}, {3, 1}};
-    model.PerformBPE(with_cr);
-    EXPECT_EQ(with_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{1, 1}, {4, 2}}));
-    std::vector<std::pair<uint32_t, uint32_t>> without_cr = {{1, 1}, {2, 1}};
-    model.PerformBPE(without_cr);
-    EXPECT_EQ(without_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{5, 2}}));
-  }
-}
-
 // Expected ids were generated with AutoTokenizer.from_pretrained
 TEST(OrtxTokenizerTest, SpmMergesMatchHuggingFace) {
   struct Case {
@@ -1370,4 +1307,78 @@ TEST(OrtxTokenizerTest, SpmPreTokenizers) {
     ASSERT_TRUE(tokenizer.Tokenize({"a b"}, token_ids, false).IsOk());
     EXPECT_EQ(token_ids[0], ids);
   }
+}
+
+// Regression test: batched detokenization with batch >= 2 must not read past the
+// token ID buffer. Previously the inner loop used the total tensor element count
+// instead of the per-row sequence length as its bound.
+TEST(OrtxTokenizerTest, BpeDecoderBatchedDetokenize) {
+  auto tokenizer = std::make_unique<ort_extensions::TokenizerImpl>();
+  auto status = tokenizer->Load("data/phi-2");
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+
+  // Two different rows of token IDs to verify row boundaries are respected.
+  std::vector<extTokenId_t> row1 = {1212, 318, 257, 1332, 13};   // "This is a test."
+  std::vector<extTokenId_t> row2 = {15496, 995, 0};               // "Hello world!"
+  std::vector<ort_extensions::span<extTokenId_t const>> batch = {row1, row2};
+
+  std::vector<std::string> out_text;
+  status = tokenizer->Detokenize(batch, out_text);
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  ASSERT_EQ(out_text.size(), 2u);
+  EXPECT_EQ(out_text[0], "This is a test.");
+  EXPECT_NE(out_text[0], out_text[1]);
+}
+
+// "\r" in a merge is a part of the token. Without it the merge ") ;\r" replaces the rank of the merge ") ;", so texts
+// without any "\r" are affected too. Expected ids were generated with AutoTokenizer.from_pretrained
+TEST(OrtxTokenizerTest, MergesWithCarriageReturn) {
+  struct Case {
+    const char* path;
+    const char* text;
+    std::vector<extTokenId_t> ids;
+  };
+  const std::vector<Case> cases = {
+      {"data/phi-3-mini", "(',", {313, 742}},
+      {"data/phi-3-mini", "a;\r\nb", {263, 2104, 13, 29890}},
+      {"data/gemma", ")}'", {4596, 235303}},
+      {"data/gemma", "\\](", {663, 235278}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string(c.path) + ": " + c.text);
+    ort_extensions::TokenizerImpl tokenizer;
+    const auto status = tokenizer.Load(c.path);
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
+    std::vector<std::vector<extTokenId_t>> token_ids;
+    ASSERT_TRUE(tokenizer.Tokenize({c.text}, token_ids, false).IsOk());
+    EXPECT_EQ(token_ids[0], c.ids);
+  }
+}
+
+// The same for merges that are given as text, which can also come from a file with "\r\n" line ends
+TEST(OrtxTokenizerTest, MergesTextWithCarriageReturn) {
+  const std::string vocab = R"({"<unk>":0,"a":1,";":2,"\r":3,";\r":4,"a;":5,"aa":6})";
+  for (const std::string merges : {"a a\n; \r\na ;", "; \r\na a\na ;\n", "#version: 0.2\r\na a\r\n; \r\r\na ;\r\n",
+                                   "#version: 0.2\na a\r\n; \r\r\na ;\r\n", "a a\n; \r\na ;\n\r\n"}) {
+    SCOPED_TRACE(merges);
+    std::istringstream vocab_stream(vocab);
+    std::istringstream merges_stream(merges);
+    ort_extensions::BpeModel model;
+    ASSERT_TRUE(model.Load(vocab_stream, merges_stream, "<unk>", nullptr, false).IsOk());
+    std::vector<std::pair<uint32_t, uint32_t>> with_cr = {{1, 1}, {2, 1}, {3, 1}};
+    model.PerformBPE(with_cr);
+    EXPECT_EQ(with_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{1, 1}, {4, 2}}));
+    std::vector<std::pair<uint32_t, uint32_t>> without_cr = {{1, 1}, {2, 1}};
+    model.PerformBPE(without_cr);
+    EXPECT_EQ(without_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{5, 2}}));
+  }
+
+  // The last line can have no line end, its "\r" is a part of the merge then
+  std::istringstream vocab_stream(vocab);
+  std::istringstream merges_stream("a a\r\n; \r");
+  ort_extensions::BpeModel model;
+  ASSERT_TRUE(model.Load(vocab_stream, merges_stream, "<unk>", nullptr, false).IsOk());
+  std::vector<std::pair<uint32_t, uint32_t>> ids = {{2, 1}, {3, 1}};
+  model.PerformBPE(ids);
+  EXPECT_EQ(ids, (std::vector<std::pair<uint32_t, uint32_t>>{{4, 2}}));
 }

@@ -146,16 +146,21 @@ class BpeModel {
       UpdateSpmByteToken(vocab_map_);
     }
 
-    uint32_t index = 0;
+    // "\r" can also be a part of a merge, so remove it only if most lines end with "\r\n"
     std::string line;
-    bool first_line = true;
-    bool crlf = false;  // "\r" can also be a part of a merge, so remove it only if the lines end with "\r\n"
+    size_t lines = 0, crlf_lines = 0;
+    while (std::getline(merges_stream, line) && !merges_stream.eof()) {
+      ++lines;
+      if (!line.empty() && line.back() == '\r') ++crlf_lines;
+    }
+    const bool crlf = crlf_lines * 2 > lines;
+    merges_stream.clear();
+    merges_stream.seekg(0);
+
+    uint32_t index = 0;
     while (std::getline(merges_stream, line)) {
-      const bool ends_with_cr = !line.empty() && line.back() == '\r';
-      crlf = first_line ? ends_with_cr : crlf;
-      first_line = false;
-      if (crlf && ends_with_cr) line.pop_back();
-      if (line.empty()) continue;
+      if (crlf && !merges_stream.eof() && !line.empty() && line.back() == '\r') line.pop_back();
+      if (line.empty() || line == "\r") continue;
       if ((line[0] == '#') && (index == 0)) continue;
       auto pos = line.find(' ');
       if (pos == std::string::npos) {
