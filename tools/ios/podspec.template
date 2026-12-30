@@ -19,6 +19,6 @@ Pod::Spec.new do |spec|
     spec.vendored_frameworks    = "@XCFRAMEWORK_DIR@"
     spec.static_framework       = true
     spec.source_files           = "@PUBLIC_HEADERS_DIR@/*.h"
-    spec.preserve_paths         = [ "@LICENSE_FILE@" ]
+    spec.preserve_paths         = [ "@LICENSE_FILE@", "@THIRD_PARTY_NOTICES_FILE@" ]
     spec.library                = "c++"
 end
