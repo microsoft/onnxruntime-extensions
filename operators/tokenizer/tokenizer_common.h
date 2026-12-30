@@ -48,6 +48,7 @@ class TokenJsonConfig;  // forward declaration
 struct TokenizerDecodingState {
   std::string incomplete_utf8_;
   bool f_special_last_{};
+  bool text_started_{};
   char signature_{};
 };
 

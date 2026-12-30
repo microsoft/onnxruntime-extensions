@@ -8,6 +8,8 @@
 #include "string_utils.h"
 #include "string_tensor.h"
 
+#include <atomic>
+#include <bitset>
 #include <set>
 #include <list>
 #include <vector>
@@ -67,6 +69,13 @@ class BpeModel {
       auto pre_token_type = iter_type->get<std::string>();
       if (pre_tokenizer_types_.count(pre_token_type) == 0) {
         return {kOrtxErrorNotImplemented, std::string("Unsupported pretokenizer type!") + pre_token_type};
+      }
+
+      if (pre_token_type == "Metaspace") {
+        // older files have only add_prefix_space
+        prepend_scheme_ = node_pre_tokenizer->value(
+            "prepend_scheme", node_pre_tokenizer->value("add_prefix_space", true) ? "always" : "never");
+        metaspace_split_ = node_pre_tokenizer->value("split", true);
       }
 
       // Handle top-level Split pre-tokenizer (not nested in a Sequence/pretokenizers array).
@@ -137,11 +146,21 @@ class BpeModel {
       UpdateSpmByteToken(vocab_map_);
     }
 
-    uint32_t index = 0;
+    // "\r" can also be a part of a merge, so remove it only if most lines end with "\r\n"
     std::string line;
+    size_t lines = 0, crlf_lines = 0;
+    while (std::getline(merges_stream, line) && !merges_stream.eof()) {
+      ++lines;
+      if (!line.empty() && line.back() == '\r') ++crlf_lines;
+    }
+    const bool crlf = crlf_lines * 2 > lines;
+    merges_stream.clear();
+    merges_stream.seekg(0);
+
+    uint32_t index = 0;
     while (std::getline(merges_stream, line)) {
-      line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
-      if (line.empty()) continue;
+      if (crlf && !merges_stream.eof() && !line.empty() && line.back() == '\r') line.pop_back();
+      if (line.empty() || line == "\r") continue;
       if ((line[0] == '#') && (index == 0)) continue;
       auto pos = line.find(' ');
       if (pos == std::string::npos) {
@@ -225,7 +244,6 @@ class BpeModel {
       std::string w1, w2;
       if (merge_item->is_string()) {
         std::string line = merge_item.value();
-        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
         if (line.empty()) continue;
         if ((line[0] == '#') && (index == 0)) continue;
         auto pos = line.find(' ');
@@ -498,6 +516,77 @@ class BpeModel {
     }
   }
 
+  struct MergeBuffer {
+    struct Symbol {
+      uint32_t id;
+      uint32_t byte_len;  // 0 after the symbol was merged into the one before it
+      int32_t prev;
+      int32_t next;
+    };
+    struct Merge {
+      uint32_t rank;
+      int32_t left;
+      uint32_t left_id;
+      uint32_t right_id;
+      uint32_t merged_id;
+      // std::push_heap keeps the largest element on top: the best merge is the lowest rank, then the leftmost
+      bool operator<(const Merge& other) const { return rank != other.rank ? rank > other.rank : left > other.left; }
+    };
+    std::vector<Symbol> symbols;
+    std::vector<Merge> heap;
+  };
+
+  // Applies the merges in the order of sentencepiece and Hugging Face tokenizers: lowest rank first, then leftmost.
+  // O(n log n), for text without spaces, such as Japanese or a long line of dashes, where words are not short.
+  void MergeByRank(std::vector<std::pair<uint32_t, uint32_t>>& vals, MergeBuffer& buffer) const {
+    if (vals.size() < 2) return;
+
+    auto& symbols = buffer.symbols;
+    auto& heap = buffer.heap;
+    heap.clear();
+    symbols.clear();
+    const auto n = static_cast<int32_t>(vals.size());
+    for (int32_t i = 0; i < n; ++i) {
+      symbols.push_back({vals[i].first, vals[i].second, i - 1, i + 1 < n ? i + 1 : -1});
+    }
+
+    auto push_merge = [&](int32_t left) {
+      if (left < 0 || symbols[left].next < 0) return;
+      const uint32_t left_id = symbols[left].id;
+      const uint32_t right_id = symbols[symbols[left].next].id;
+      const auto it = bpe_rank_.find(GetRankKey(left_id, right_id));
+      if (it == bpe_rank_.end()) return;
+      heap.push_back({it->second.value, left, left_id, right_id, it->second.id});
+      std::push_heap(heap.begin(), heap.end());
+    };
+    for (int32_t i = 0; i < n; ++i) {
+      push_merge(i);
+    }
+
+    while (!heap.empty()) {
+      std::pop_heap(heap.begin(), heap.end());
+      const auto merge = heap.back();
+      heap.pop_back();
+      auto& left = symbols[merge.left];
+      if (left.byte_len == 0 || left.id != merge.left_id || left.next < 0 || symbols[left.next].id != merge.right_id) {
+        continue;  // one of the two was already merged with another neighbor
+      }
+      auto& right = symbols[left.next];
+      left.id = merge.merged_id;
+      left.byte_len += right.byte_len;
+      left.next = right.next;
+      right.byte_len = 0;
+      if (left.next >= 0) symbols[left.next].prev = merge.left;
+      push_merge(left.prev);
+      push_merge(merge.left);
+    }
+
+    vals.clear();
+    for (int32_t i = 0; i >= 0; i = symbols[i].next) {
+      vals.emplace_back(symbols[i].id, symbols[i].byte_len);
+    }
+  }
+
   uint32_t GetTokenId(const std::string& key) const {
     auto it = vocab_map_.find(key);
     if (it != vocab_map_.end()) {
@@ -521,6 +610,51 @@ class BpeModel {
 
   bool IsNoOpPretokenizer() const { return no_op_pretokenizer_; }
 
+  // Whether "▁" is added in front of a segment. The Metaspace pre-tokenizer doesn't add one where the text already has
+  // it and, with "first", not after a special token either. Without Metaspace it is the Prepend normalizer, which
+  // always adds it.
+  bool NeedsSpacePrefix(char32_t first_char, bool at_text_start, bool add_dummy_prefix) const {
+    if (prepend_scheme_.empty()) return add_dummy_prefix;
+    return first_char != U'\u2581' && (prepend_scheme_ == "always" || (prepend_scheme_ == "first" && at_text_start));
+  }
+
+  // With Metaspace only the first "▁" of the text is a prefix that decoding has to remove
+  bool HasMetaspace() const { return !prepend_scheme_.empty(); }
+
+  // Records which characters are next to each other in some piece, see CanSplitBetween
+  void PrepareSpmMerges() {
+    known_merge_results_ = std::vector<std::atomic<bool>>(id2token_map_.size());
+    for (const auto& [piece, id] : vocab_map_) {
+      size_t previous = 0;
+      for (size_t i = 0; i < piece.size();) {
+        const size_t len = ustring::UTF8Len(piece[i]);
+        const bool is_space = piece.compare(i, spm_escaped_space.size(), spm_escaped_space) == 0;
+        const size_t current = is_space ? ' ' : len == 1 ? static_cast<unsigned char>(piece[i]) & 0x7F : 0x7F;
+        if (i > 0) joined_chars_.set(previous * 128 + current);
+        previous = current;
+        i += len;
+      }
+    }
+  }
+
+  // No merge can join two characters that are not next to each other in any piece, and with "split" the Metaspace
+  // pre-tokenizer cuts in front of every "▁"
+  bool CanSplitBetween(char32_t left, char32_t right) const {
+    if (metaspace_split_ && right == U'\u2581') return true;
+    auto index = [](char32_t ch) -> size_t { return ch == U'\u2581' ? ' ' : ch < 0x7F ? ch : 0x7F; };
+    return !joined_chars_.test(index(left) * 128 + index(right));
+  }
+
+  // Whether merging the characters of this piece is known to give the piece itself. That is true for nearly all pieces,
+  // but not for all: Gemma 3 has "▁yyyy", and the merges make "▁y", "yy", "y" of it.
+  bool IsKnownMergeResult(uint32_t id) const {
+    return id < known_merge_results_.size() && known_merge_results_[id].load(std::memory_order_relaxed);
+  }
+
+  void SetKnownMergeResult(uint32_t id) const {
+    if (id < known_merge_results_.size()) known_merge_results_[id].store(true, std::memory_order_relaxed);
+  }
+
   struct SequencePreTokenizerStep {
     std::string regex;
   };
@@ -529,12 +663,15 @@ class BpeModel {
 
   const std::vector<SequencePreTokenizerStep>& GetSequenceSteps() const { return sequence_steps_; }
 
-  std::string GetPreTokenizerRegex(const std::string& model_name, bool spm_model = false) const {
+  // The pattern of a single Split pre-tokenizer in tokenizer.json, empty without one
+  const std::string& GetSplitRegex() const { return pre_tokenizer_regex_; }
+
+  std::string GetPreTokenizerRegex(const std::string& model_name) const {
     if (!pre_tokenizer_regex_.empty()) {
       return pre_tokenizer_regex_;
     }
 
-    if (model_name == "Llama" || spm_model) {
+    if (model_name == "Llama") {
       return bpe::PreTokenizerWithRegEx::LLAMA_REGEX_PATTERN;
     }
 
@@ -566,6 +703,10 @@ class BpeModel {
   std::set<uint32_t> added_and_special_token_ids_;
   std::string pre_tokenizer_regex_;
   bool no_op_pretokenizer_ = false;
+  std::string prepend_scheme_;  // of the Metaspace pre-tokenizer, empty without one
+  bool metaspace_split_ = false;
+  std::bitset<128 * 128> joined_chars_;  // indexed by two ASCII characters, with "▁" as space and 0x7F for all others
+  mutable std::vector<std::atomic<bool>> known_merge_results_;  // by token id, filled in while tokenizing
   std::vector<SequencePreTokenizerStep> sequence_steps_;
 
   std::set<std::string_view> pre_tokenizer_types_;
