@@ -137,11 +137,21 @@ class BpeModel {
       UpdateSpmByteToken(vocab_map_);
     }
 
-    uint32_t index = 0;
+    // "\r" can also be a part of a merge, so remove it only if most lines end with "\r\n"
     std::string line;
+    size_t lines = 0, crlf_lines = 0;
+    while (std::getline(merges_stream, line) && !merges_stream.eof()) {
+      ++lines;
+      if (!line.empty() && line.back() == '\r') ++crlf_lines;
+    }
+    const bool crlf = crlf_lines * 2 > lines;
+    merges_stream.clear();
+    merges_stream.seekg(0);
+
+    uint32_t index = 0;
     while (std::getline(merges_stream, line)) {
-      line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
-      if (line.empty()) continue;
+      if (crlf && !merges_stream.eof() && !line.empty() && line.back() == '\r') line.pop_back();
+      if (line.empty() || line == "\r") continue;
       if ((line[0] == '#') && (index == 0)) continue;
       auto pos = line.find(' ');
       if (pos == std::string::npos) {
@@ -225,7 +235,6 @@ class BpeModel {
       std::string w1, w2;
       if (merge_item->is_string()) {
         std::string line = merge_item.value();
-        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
         if (line.empty()) continue;
         if ((line[0] == '#') && (index == 0)) continue;
         auto pos = line.find(' ');
