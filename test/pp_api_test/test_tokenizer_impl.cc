@@ -1264,7 +1264,9 @@ TEST(OrtxTokenizerTest, MergesWithCarriageReturn) {
 // The same for merges that are given as text, which can also come from a file with "\r\n" line ends
 TEST(OrtxTokenizerTest, MergesTextWithCarriageReturn) {
   const std::string vocab = R"({"<unk>":0,"a":1,";":2,"\r":3,";\r":4,"a;":5,"aa":6})";
-  for (const std::string merges : {"a a\n; \r\na ;", "#version: 0.2\r\na a\r\n; \r\r\na ;\r\n"}) {
+  for (const std::string merges : {"a a\n; \r\na ;", "; \r\na a\na ;\n", "#version: 0.2\r\na a\r\n; \r\r\na ;\r\n",
+                                   "#version: 0.2\na a\r\n; \r\r\na ;\r\n", "a a\n; \r\na ;\n\r\n"}) {
+    SCOPED_TRACE(merges);
     std::istringstream vocab_stream(vocab);
     std::istringstream merges_stream(merges);
     ort_extensions::BpeModel model;
@@ -1276,4 +1278,13 @@ TEST(OrtxTokenizerTest, MergesTextWithCarriageReturn) {
     model.PerformBPE(without_cr);
     EXPECT_EQ(without_cr, (std::vector<std::pair<uint32_t, uint32_t>>{{5, 2}}));
   }
+
+  // The last line can have no line end, its "\r" is a part of the merge then
+  std::istringstream vocab_stream(vocab);
+  std::istringstream merges_stream("a a\r\n; \r");
+  ort_extensions::BpeModel model;
+  ASSERT_TRUE(model.Load(vocab_stream, merges_stream, "<unk>", nullptr, false).IsOk());
+  std::vector<std::pair<uint32_t, uint32_t>> ids = {{2, 1}, {3, 1}};
+  model.PerformBPE(ids);
+  EXPECT_EQ(ids, (std::vector<std::pair<uint32_t, uint32_t>>{{4, 2}}));
 }
