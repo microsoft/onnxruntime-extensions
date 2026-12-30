@@ -189,7 +189,7 @@ TEST(EnglishG2P, CorrectsMisakiBugs) {
   // Stress must be an integer or ±0.5 without a trailing newline; huge integers saturate instead of failing.
   EXPECT_EQ(phonemes("[the](2\n) cat", {"DT", "NN"}), "ðə kˈæt");
   EXPECT_EQ(phonemes("[the](" + std::string(400, '9') + ") cat", {"DT", "NN"}), "ðˈə kˈæt");
-  // Integers past num2words' range are read digit by digit, and decimals keep every written digit.
+  // Integers of 307 or more digits are read digit by digit, and decimals keep every written digit.
   std::string ones = "wˈʌn";
   for (int i = 1; i < 400; ++i) ones += " wˈʌn";
   EXPECT_EQ(phonemes(std::string(400, '1'), {"CD"}), ones);

@@ -124,8 +124,7 @@ These Misaki bugs are fixed rather than reproduced:
   the next word: in `[foo](/x/)[bar](/y/) cat`, it replaces "cat" with `y`.
 - A stress annotation must be exactly an integer or `±0.5`. Misaki also accepts
   a trailing newline. Integers beyond ±10 behave like ±10.
-- Integers past num2words' range (about 306 digits) are read digit by digit
-  instead of failing.
+- Integers of 307 or more digits are read digit by digit instead of failing.
 - Decimals are read from their written digits. Misaki converts them to `float`
   and drops digits beyond double precision.
 - All-zero cents (`$5.000`) are read as currency. Misaki compares the characters
