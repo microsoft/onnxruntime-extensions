@@ -77,8 +77,9 @@ def assemble_pod_package(
         print("Warning: staging directory already exists", file=sys.stderr)
     staging_dir.mkdir(parents=True, exist_ok=True)
 
-    # copy files to staging dir
-    shutil.copyfile(_repo_dir / "LICENSE", staging_dir / "LICENSE")
+    # copy files to staging dir. The framework combines the static third-party libraries, so their notices ship too.
+    for name in ("LICENSE", "ThirdPartyNotices.txt"):
+        shutil.copyfile(_repo_dir / name, staging_dir / name)
     shutil.copytree(xcframework_dir, staging_dir / xcframework_dir.name, dirs_exist_ok=True, symlinks=True)
     shutil.copytree(public_headers_dir, staging_dir / public_headers_dir.name, dirs_exist_ok=True, symlinks=True)
 
@@ -107,6 +108,7 @@ def assemble_pod_package(
         "IOS_DEPLOYMENT_TARGET": ios_deployment_target,
         "MACOSX_DEPLOYMENT_TARGET": macos_deployment_target,
         "LICENSE_FILE": "LICENSE",
+        "THIRD_PARTY_NOTICES_FILE": "ThirdPartyNotices.txt",
         "XCFRAMEWORK_DIR": xcframework_dir.name,
         "PUBLIC_HEADERS_DIR": public_headers_dir.name,
     }

@@ -23,7 +23,10 @@ include G2P only if they turn it on, as the `ort_genai` preset does. G2P adds
 PCRE2 10.50 and utf8proc 2.8.0. utf8proc's normalization data and the resources
 are Unicode 15.0.0. PCRE2's tables are Unicode 17.0; for the properties the
 patterns use, they differ only in characters assigned after Unicode 15.0 and in
-U+0295 (ʕ), which is no longer a lowercase letter.
+U+0295 (ʕ), which is no longer a lowercase letter. Text with those characters
+follows Unicode 17 by design, so it can tokenize differently from spaCy on
+Python 3.12: a URL whose scheme contains U+2EBF0 (CJK Extension I) stays one
+token here, while spaCy splits it.
 
 Like the other tokenizers, G2P requires C++ exceptions. When Extensions is built
 inside an ONNX Runtime build with exceptions disabled, enabling G2P turns
@@ -64,13 +67,17 @@ status = tokenizer.Compute("The apple and the banana.", input_ids);  // int64[1,
 - Empty text skips the tagger; the IDs are `{0, 0}`.
 - More than 510 mapped IDs (Kokoro's `plbert.max_position_embeddings` minus
   the two pad IDs) is an error; there is no chunking or truncation.
-- Text joined without spaces, such as `state-of-the-art` or a URL, is
-  pronounced by trying runs of its pieces against the dictionaries, longest
-  first, so the work grows with the cube of the piece count. Each request may
-  pass the dictionaries 64 code points per code point of text, and at least
-  1,048,576; past that, `Compute` fails with `kOrtxErrorOutOfRange` instead of
-  stalling. Ordinary sentences use a few thousand, and a 233-character URL
-  about 240,000.
+- Each word is normalized and looked up in the dictionaries. Text joined
+  without spaces, such as `state-of-the-art` or a URL, is pronounced by trying
+  runs of its pieces, longest first, so the work grows with the cube of the
+  piece count. Each request may pass the dictionaries 64 code points per code
+  point of text, and at least 1,048,576, counting every word and run looked up
+  after Unicode normalization (which can make text up to 18 times longer). Past
+  that, `Compute` fails with `kOrtxErrorOutOfRange` instead of stalling.
+  Ordinary sentences use a few hundred to a few thousand, and a 233-character
+  URL about 480,000.
+- A `#flags#` number annotation keeps only the letters that change how the
+  number is read: `&`, `a`, and `n`.
 
 ## Kokoro behavior
 
@@ -156,8 +163,9 @@ is configured only when they exist. It checks:
   checks the features and returns one-hot scores for the recorded tags, so no
   model runs.
 - The fixed Misaki bugs above, and long affix runs against spaCy's tokens.
-- Two annotations on one spaCy token, and long compounds, annotations, and
-  links that used to take superlinear time.
+- Two annotations on one spaCy token; long compounds, annotations, flags, and
+  links that used to take superlinear time; and a URL with a character added
+  after Unicode 15.0.
 
 ```powershell
 cmake --build build --config Release --target g2p_english_test

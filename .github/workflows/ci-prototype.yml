@@ -379,6 +379,8 @@ jobs:
           version="$(cat version.txt)-dev+$GITHUB_RUN_ID.$(git rev-parse --short HEAD)"
           python tools/ios/assemble_pod_package.py --staging-dir "$RUNNER_TEMP/pod_staging" \
             --xcframework-output-dir "$RUNNER_TEMP/xcframework_out" --pod-version "$version"
+          test -s "$RUNNER_TEMP/pod_staging/ThirdPartyNotices.txt"
+          grep -F '"ThirdPartyNotices.txt"' "$RUNNER_TEMP/pod_staging/onnxruntime-extensions-c.podspec"
       - name: Install pods and run the usage app tests
         run: |
           info=$(python tools/ios/get_simulator_device_info.py --requested-runtime-version 18.2)

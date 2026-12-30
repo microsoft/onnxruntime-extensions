@@ -81,6 +81,19 @@ bool IsTo(View word, View tag) {
   return word == U"to" || word == U"To" || (word == U"TO" && (tag == U"TO" || tag == U"IN"));
 }
 
+uint8_t NumberFlags(View letters) {
+  uint8_t flags = 0;
+  for (auto c : letters) {
+    if (c == U'&')
+      flags |= NumberFlag_And;
+    else if (c == U'a')
+      flags |= NumberFlag_A;
+    else if (c == U'n')
+      flags |= NumberFlag_N;
+  }
+  return flags;
+}
+
 std::optional<Text> Stress(std::optional<Text> phonemes, std::optional<double> stress) {
   if (!phonemes || !stress) return phonemes;
   auto& value = *phonemes;
@@ -427,14 +440,14 @@ struct Pronouncer::NumberReader {
     const auto parts = SpokenWords(words);
     for (size_t i = 0; i < parts.size(); ++i) {
       const auto& part = parts[i];
-      if (part != U"and" || G2PUtils::Has(token.num_flags, U'&')) {
-        if (first && !i && parts.size() > 1 && part == U"one" && G2PUtils::Has(token.num_flags, U'a')) {
+      if (part != U"and" || (token.num_flags & NumberFlag_And)) {
+        if (first && !i && parts.size() > 1 && part == U"one" && (token.num_flags & NumberFlag_A)) {
           spoken.emplace_back(U"\u0259");
         } else {
           spoken.push_back(
               pronouncer.Lookup(part, U"", part == U"point" ? std::optional<double>(-2) : std::nullopt, nullptr));
         }
-      } else if (G2PUtils::Has(token.num_flags, U'n') && !spoken.empty() && spoken.back()) {
+      } else if ((token.num_flags & NumberFlag_N) && !spoken.empty() && spoken.back()) {
         *spoken.back() += U"\u0259n";
       }
     }
@@ -558,8 +571,10 @@ std::optional<Text> Pronouncer::Number(Text word, const MisakiToken& token) cons
   return result;
 }
 
-std::optional<Text> Pronouncer::operator()(const MisakiToken& token, const Context& context) const {
+std::optional<Text> Pronouncer::operator()(const MisakiToken& token, const Context& context, WorkBudget& budget) const {
   const auto word = unicode_.Normalize(token.alias.value_or(token.text));
+  // Normalization can lengthen text up to 18x, and the lookups below scale with the normalized length.
+  if (!budget.Charge(word.size() + 1)) return {};
   const auto lower = unicode_.Lower(word);
   const std::optional<double> emphasis =
       word == lower ? std::nullopt : std::optional<double>(word == unicode_.Upper(word) ? 2 : 0.5);

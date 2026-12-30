@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <variant>
 
 #include "g2p_utils.h"
@@ -16,6 +17,11 @@ inline constexpr View Punctuation = U";:,.!?\u2014\u2026\"\u201c\u201d";
 inline constexpr View NonQuotePunctuation = U";:,.!?\u2014\u2026";
 inline constexpr View Junk = U"',-._\u2018\u2019/";
 
+// The letters of a #flags# number annotation that change how Misaki reads the number: & keeps "and", a reads a
+// leading "one" as "a", and n joins "and" to the previous word. Other letters have no effect.
+enum NumberFlag : uint8_t { NumberFlag_And = 1, NumberFlag_A = 2, NumberFlag_N = 4 };
+uint8_t NumberFlags(View letters);
+
 // Misaki's MToken, with its `_` attributes as fields. Timestamps and the rating are not used.
 struct MisakiToken {
   Text text, tag, whitespace;
@@ -24,13 +30,33 @@ struct MisakiToken {
   std::optional<Text> alias;
   std::optional<double> stress;
   std::optional<Text> currency;
-  Text num_flags;
+  uint8_t num_flags = 0;  // NumberFlag bits
   bool prespace = false;
 };
 
 struct Context {
   std::optional<bool> following_vowel;
   bool following_to = false;
+};
+
+// The code points a request may still pass the lexicon. Once a charge exceeds what remains, it fails and the budget
+// stays exhausted.
+class WorkBudget {
+ public:
+  explicit WorkBudget(size_t limit) : remaining_(limit) {}
+  bool Charge(size_t cost) {
+    if (!exhausted_ && cost <= remaining_) {
+      remaining_ -= cost;
+      return true;
+    }
+    exhausted_ = true;
+    return false;
+  }
+  bool Exhausted() const { return exhausted_; }
+
+ private:
+  size_t remaining_;
+  bool exhausted_ = false;
 };
 
 // The word "to" as Misaki recognizes it: "to" or "To", or "TO" tagged TO or IN.
@@ -40,7 +66,8 @@ std::optional<Text> Stress(std::optional<Text> phonemes, std::optional<double> s
 class Pronouncer {
  public:
   Pronouncer(const std::filesystem::path& directory, const Unicode& unicode, bool british);
-  std::optional<Text> operator()(const MisakiToken& token, const Context& context) const;
+  // Charges budget for the normalized word before looking it up, and returns nothing once the budget is exhausted.
+  std::optional<Text> operator()(const MisakiToken& token, const Context& context, WorkBudget& budget) const;
 
  private:
   // Endings Stem strips from words missing from the dictionaries, and Inflect adds back as sounds: plural,

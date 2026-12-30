@@ -69,12 +69,12 @@ std::vector<Link> FindLinks(std::string_view text) {
   return links;
 }
 
-// Pronouncing an unspaced compound tries runs of adjacent pieces against the lexicon, longest first, so its cost grows
-// with the cube of the piece count. A request may pass the lexicon this many code points per code point of its text,
-// and at least kMinCompoundWork. Ordinary sentences use a few thousand and a 233-character URL about 240,000; past the
-// budget, Phonemize fails instead of stalling.
-constexpr size_t kCompoundWorkPerCharacter = 64;
-constexpr size_t kMinCompoundWork = size_t{1} << 20;
+// A request may pass the lexicon this many code points per code point of its text, and at least kMinWork, counted
+// after Unicode normalization. Pronouncing an unspaced compound tries runs of adjacent pieces, longest first, so its
+// cost grows with the cube of the piece count. Ordinary sentences use a few hundred to a few thousand and a
+// 233-character URL about 480,000; past the budget, Phonemize fails instead of stalling.
+constexpr size_t kWorkPerCharacter = 64;
+constexpr size_t kMinWork = size_t{1} << 20;
 
 // Misaki's merge_tokens tag weight: one per character that lowercasing leaves unchanged, two per other character.
 size_t TagWeight(View text, const Unicode& unicode) {
@@ -94,7 +94,6 @@ MisakiToken Merge(const std::vector<MisakiToken>& tokens, size_t first, size_t l
   if (join_phonemes) merged.phonemes = Text{};
   std::set<double> stresses;
   std::set<Text> currencies;
-  std::set<char32_t> flags;
   size_t largest = 0;
   for (size_t i = first; i < last; ++i) {
     const auto& token = tokens[i];
@@ -107,7 +106,7 @@ MisakiToken Merge(const std::vector<MisakiToken>& tokens, size_t first, size_t l
     }
     if (token.stress) stresses.insert(*token.stress);
     if (token.currency) currencies.insert(*token.currency);
-    flags.insert(token.num_flags.begin(), token.num_flags.end());
+    merged.num_flags |= token.num_flags;
     if (join_phonemes && token.phonemes) {
       if (token.prespace && !merged.phonemes->empty() && !unicode.Space(merged.phonemes->back()) &&
           !token.phonemes->empty())
@@ -117,7 +116,6 @@ MisakiToken Merge(const std::vector<MisakiToken>& tokens, size_t first, size_t l
   }
   if (stresses.size() == 1) merged.stress = *stresses.begin();
   if (!currencies.empty()) merged.currency = *currencies.rbegin();
-  merged.num_flags.assign(flags.begin(), flags.end());
   return merged;
 }
 
@@ -138,11 +136,7 @@ void FoldInto(MisakiToken& folded, size_t& folded_weight, MisakiToken&& token, c
       folded.stress.reset();
   }
   if (token.currency && (!folded.currency || *folded.currency < *token.currency)) folded.currency = token.currency;
-  if (!folded.num_flags.empty() || !token.num_flags.empty()) {
-    std::set<char32_t> flags(folded.num_flags.begin(), folded.num_flags.end());
-    flags.insert(token.num_flags.begin(), token.num_flags.end());
-    folded.num_flags.assign(flags.begin(), flags.end());
-  }
+  folded.num_flags |= token.num_flags;
   if (!folded.phonemes) folded.phonemes = Text{};
   if (token.phonemes) {
     if (token.prespace && !folded.phonemes->empty() && !unicode.Space(folded.phonemes->back()) &&
@@ -250,7 +244,7 @@ class G2PTransformerEnglish final : public G2PTransformer {
   OrtxStatus ToPhonemes(const Input& input, std::string& phonemes) const;
   void Align(const Input& input, std::vector<MisakiToken>& tokens) const;
   std::vector<Group> Retokenize(const std::vector<MisakiToken>& tokens) const;
-  bool PronounceGroup(Group& group, Context& context, size_t& work) const;
+  bool PronounceGroup(Group& group, Context& context, WorkBudget& budget) const;
 
   Unicode unicode_;
   POSTokenizer tokenizer_;
@@ -350,10 +344,10 @@ OrtxStatus G2PTransformerEnglish::ToPhonemes(const Input& input, std::string& ph
   }
   auto groups = Retokenize(folded);
   Context context;
-  auto work = (std::max)(kMinCompoundWork, kCompoundWorkPerCharacter * input.length);
+  WorkBudget budget((std::max)(kMinWork, kWorkPerCharacter * input.length));
   for (auto group = groups.rbegin(); group != groups.rend(); ++group) {
-    if (!PronounceGroup(*group, context, work))
-      return {kOrtxErrorOutOfRange, "English G2P: unspaced runs of text need too much work to pronounce"};
+    if (!PronounceGroup(*group, context, budget))
+      return {kOrtxErrorOutOfRange, "English G2P: the text needs too much work to pronounce"};
   }
   // Kokoro's tokens_to_ps: unset phonemes are empty, whitespace becomes one space, and the result is stripped.
   Text result;
@@ -417,27 +411,30 @@ void G2PTransformerEnglish::Align(const Input& input, std::vector<MisakiToken>& 
       throw std::invalid_argument("English G2P: annotation characters do not align");
   }
   // An annotation applies to the tokens aligned with its word that no earlier annotation took; the first becomes the
-  // head. A token spanning two annotated words keeps the first annotation, as in Misaki.
+  // head. A token spanning two annotated words keeps the first annotation, as in Misaki. Each annotation is parsed
+  // once, however many tokens it covers.
   std::vector<bool> annotated(tokens.size());
   for (const auto& [key, annotation] : input.annotations) {
     if (key >= word_tokens.size()) continue;
+    const auto* stress = std::get_if<double>(&annotation);
+    const auto* value = std::get_if<Text>(&annotation);
+    const bool phonemes = value && value->front() == U'/';
+    // Misaki strips the leading '/' or '#'.
+    const auto body =
+        value ? View(*value).substr((std::min)(value->find_first_not_of(value->front()), value->size())) : View();
+    const auto flags = value && !phonemes ? NumberFlags(body) : uint8_t{0};
     bool head = true;
     for (const auto i : word_tokens[key]) {
       if (annotated[i]) continue;
       annotated[i] = true;
       auto& token = tokens[i];
-      if (const auto* stress = std::get_if<double>(&annotation))
+      if (stress) {
         token.stress = *stress;
-      else {
-        const auto& value = std::get<Text>(annotation);
-        if (value.front() == U'/') {
-          token.is_head = head;
-          const auto start = value.find_first_not_of(U'/');
-          token.phonemes = head && start != Text::npos ? value.substr(start) : U"";
-        } else {
-          const auto start = value.find_first_not_of(U'#');
-          token.num_flags = start == Text::npos ? U"" : value.substr(start);
-        }
+      } else if (phonemes) {
+        token.is_head = head;
+        token.phonemes = head ? Text(body) : Text();
+      } else {
+        token.num_flags = flags;
       }
       head = false;
     }
@@ -510,13 +507,13 @@ std::vector<G2PTransformerEnglish::Group> G2PTransformerEnglish::Retokenize(
   return groups;
 }
 
-// Returns false, leaving the group partly pronounced, once its lexicon lookups would exceed work: the code points the
-// request may still pass the lexicon.
-bool G2PTransformerEnglish::PronounceGroup(Group& group, Context& context, size_t& work) const {
+// Returns false, leaving the group partly pronounced, once its lexicon lookups exhaust the request's budget.
+bool G2PTransformerEnglish::PronounceGroup(Group& group, Context& context, WorkBudget& budget) const {
   auto& tokens = group.tokens;
   if (!group.compound) {
     auto& token = tokens.front();
-    if (!token.phonemes) token.phonemes = pronouncer_(token, context);
+    if (!token.phonemes) token.phonemes = pronouncer_(token, context, budget);
+    if (budget.Exhausted()) return false;
     context = Advance(context, token.phonemes, token);
     return true;
   }
@@ -532,11 +529,11 @@ bool G2PTransformerEnglish::PronounceGroup(Group& group, Context& context, size_
     std::optional<MisakiToken> merged;
     std::optional<Text> phonemes;
     if (resolved[right] == resolved[left]) {
-      const auto cost = length[right] - length[left] + 1;
-      if (cost > work) return false;
-      work -= cost;
+      // Merging is charged here; the pronouncer charges the normalized text it looks up.
+      if (!budget.Charge(length[right] - length[left] + 1)) return false;
       merged = Merge(tokens, left, right, unicode_);
-      phonemes = pronouncer_(*merged, context);
+      phonemes = pronouncer_(*merged, context, budget);
+      if (budget.Exhausted()) return false;
     }
     if (phonemes) {
       tokens[left].phonemes = phonemes;

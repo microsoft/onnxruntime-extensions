@@ -232,6 +232,29 @@ TEST(EnglishG2P, BoundsTheWorkOfLongUnspacedOrAnnotatedText) {
   EXPECT_EQ(Phonemes(*g2p, "[" + repeat("a ", 20000) + "](/x/)"), "x");
   tag = "-LRB-";
   EXPECT_EQ(Phonemes(*g2p, repeat("[", 50000) + "])"), std::string(50002, '('));
+  tag = "NN";
+  // Normalization is counted: U+FDFA becomes 18 code points, so the same 100-piece compound that passes with U+00A7
+  // (about a third of the budget) fails with U+FDFA.
+  EXPECT_TRUE(g2p->Phonemize(repeat("\xc2\xa7_", 50), phonemes).IsOk());
+  EXPECT_EQ(g2p->Phonemize(repeat("\xef\xb7\xba_", 50), phonemes).Code(), kOrtxErrorOutOfRange);
+  // A #flags# annotation keeps only &, a, and n, so other letters are ignored, and a long flag string over many tokens
+  // isn't copied to each of them.
+  EXPECT_EQ(Phonemes(*g2p, "[1001](#q&q#)"), Phonemes(*g2p, "[1001](#&#)"));
+  EXPECT_NE(Phonemes(*g2p, "[1001](#&#)"), Phonemes(*g2p, "1001"));
+  EXPECT_EQ(Phonemes(*g2p, "[" + repeat("1 ", 20000) + "](#" + std::string(100000, 'q') + "&#)"),
+            repeat("wˈʌn ", 19999) + "wˈʌn");
+}
+
+TEST(EnglishG2P, ClassifiesCharactersAddedAfterUnicode15WithUnicode17) {
+  // U+2EBF0 (CJK Extension I) was added in Unicode 15.1. PCRE2's Unicode 17 tables make it a letter, so this URL scheme
+  // matches and the URL stays one token. spaCy's Python 3.12 data (Unicode 15.0) leaves it unassigned, so spaCy does
+  // not match the URL and splits it, which also changes the tagger features.
+  g2p::Unicode unicode(G2PUtils::LoadJson(Resources() / "unicode.json"));
+  english::POSTokenizer tokenizer(Resources(), unicode);
+  const std::u32string url = U"x\U0002EBF0://example.com";
+  const auto tokens = tokenizer.ToTokens(url);
+  ASSERT_EQ(tokens.size(), 1u);
+  EXPECT_EQ(tokens[0].text, url);
 }
 
 TEST(EnglishG2P, SplitsLongAffixRunsLikeSpacy) {
