@@ -92,6 +92,27 @@ returns only the pad IDs `{0, 0}`, and Kokoro produces no audio. Misaki can fall
 back to eSpeak for such words; that fallback is not implemented yet and will be
 added later. Kokoro behaves the same way when eSpeak is not installed.
 
+### Reading numbers
+
+Number words come from the rules below, written for this port.
+
+- 0–19 have their own names. Tens join units with a hyphen ("forty-two"), and
+  hundreds join the rest with "and" ("three hundred and five").
+- Larger numbers are split into groups of three digits, counting from the
+  right, and each nonzero group is read with its scale name: thousand, then
+  names built from Latin number prefixes. Million through nonillion have their
+  own prefixes; decillion through novemnonagintillion join a units prefix to a
+  tens root; centillion is 10^303. Groups are joined with ", ", except that a
+  final group below 100 is joined with "and" ("one million and five"). Numbers
+  of 10^306 and above are read digit by digit.
+- An ordinal changes the cardinal's last word. First, second, third, fifth,
+  eighth, ninth, and twelfth are irregular; a final "y" becomes "ieth"; other
+  words add "th".
+- A four-digit year is read as a cardinal when its century is 0, or when the
+  century ends in 0 and the last two digits are below 10 (2000–2009). Otherwise
+  it is the century followed by "hundred" (1900), "oh-" and a digit (1905), or
+  the last two digits (1984).
+
 ### Differences from Misaki
 
 These Misaki bugs are fixed rather than reproduced:
@@ -119,10 +140,11 @@ and quadratic in Misaki.
 
 The linguistic resources ship with the model, not with Extensions:
 `manifest.json`, `unicode.json`, `tokenizer.json` (spaCy tokenizer rules, norms,
-labels, and hash settings), `numbers.json`, and the accent's `*.gold.json` and
-`*.silver.json` dictionaries. `Init` rejects a manifest that does not match the
-pinned spaCy 3.8.5, `en_core_web_sm` 3.8.0, Unicode, and Misaki versions. The
-matching `tagger.onnx` is loaded only by the host.
+labels, and hash settings), and the accent's `*.gold.json` and `*.silver.json`
+dictionaries. Older bundles also contain `numbers.json`, which is no longer
+read. `Init` rejects a manifest that does not match the pinned spaCy 3.8.5,
+`en_core_web_sm` 3.8.0, Unicode, and Misaki versions. The matching
+`tagger.onnx` is loaded only by the host.
 
 spaCy's prefix, suffix, infix, and URL patterns are compiled into Extensions
 ([spacy_patterns.h](../operators/tokenizer/g2p_tokenizer/spacy_patterns.h),

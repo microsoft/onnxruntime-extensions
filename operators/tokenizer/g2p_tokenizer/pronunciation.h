@@ -95,7 +95,6 @@ class Pronouncer {
   const Unicode& unicode_;
   bool british_;
   Dictionary gold_, silver_;
-  std::vector<Text> small_, scales_;
 };
 
 }  // namespace ort_extensions::g2p::english

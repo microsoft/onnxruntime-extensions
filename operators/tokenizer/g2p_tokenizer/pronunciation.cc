@@ -13,6 +13,57 @@ constexpr char32_t Primary = U'\u02c8', Secondary = U'\u02cc';
 constexpr View UsTaus = U"AIOWYiu\u00e6\u0251\u0259\u025b\u026a\u0279\u028a\u028c";
 
 bool IsOrdinal(View suffix) { return suffix == U"st" || suffix == U"nd" || suffix == U"rd" || suffix == U"th"; }
+
+// English number names, built from the rules in docs/g2p_english.md ("Reading numbers").
+constexpr std::array<View, 20> kBelowTwenty{U"zero",    U"one",     U"two",       U"three",    U"four",
+                                            U"five",    U"six",     U"seven",     U"eight",    U"nine",
+                                            U"ten",     U"eleven",  U"twelve",    U"thirteen", U"fourteen",
+                                            U"fifteen", U"sixteen", U"seventeen", U"eighteen", U"nineteen"};
+constexpr std::array<View, 10> kTens{U"",      U"",      U"twenty",  U"thirty", U"forty",
+                                     U"fifty", U"sixty", U"seventy", U"eighty", U"ninety"};
+
+// 0-999: "forty-two", "three hundred", "three hundred and five".
+Text BelowThousand(int n) {
+  Text words;
+  if (n >= 100) {
+    words = Text(kBelowTwenty[n / 100]) + U" hundred";
+    n %= 100;
+    if (!n) return words;
+    words += U" and ";
+  }
+  if (n < 20) return words + Text(kBelowTwenty[n]);
+  words += kTens[n / 10];
+  if (n % 10) words += U"-" + Text(kBelowTwenty[n % 10]);
+  return words;
+}
+const std::vector<Text>& BelowThousandNames() {
+  static const auto names = [] {
+    std::vector<Text> result;
+    for (int n = 0; n < 1000; ++n) result.push_back(BelowThousand(n));
+    return result;
+  }();
+  return names;
+}
+
+// The names of 1000^k for k = 0-101: none, thousand, then "-illion" names from Latin number prefixes. Million
+// (k = 2) through nonillion (k = 10) have their own prefixes; decillion through novemnonagintillion join a units prefix
+// to a tens root; centillion is 10^303.
+const std::vector<Text>& ScaleNames() {
+  static const auto names = [] {
+    constexpr std::array<View, 9> first{U"m", U"b", U"tr", U"quadr", U"quint", U"sext", U"sept", U"oct", U"non"};
+    constexpr std::array<View, 10> units{U"",     U"un",  U"duo",  U"tre",  U"quattuor",
+                                         U"quin", U"sex", U"sept", U"octo", U"novem"};
+    constexpr std::array<View, 9> tens{U"dec",      U"vigint",     U"trigint",  U"quadragint", U"quinquagint",
+                                       U"sexagint", U"septuagint", U"octogint", U"nonagint"};
+    std::vector<Text> result{U"", U"thousand"};
+    for (const auto prefix : first) result.push_back(Text(prefix) + U"illion");
+    for (const auto ten : tens)
+      for (const auto unit : units) result.push_back(Text(unit) + Text(ten) + U"illion");
+    result.push_back(U"centillion");
+    return result;
+  }();
+  return names;
+}
 Text Parent(View tag) {
   if (G2PUtils::StartsWith(tag, U"VB")) return U"VERB";
   if (G2PUtils::StartsWith(tag, U"NN")) return U"NOUN";
@@ -115,13 +166,7 @@ Pronouncer::Pronouncer(const std::filesystem::path& directory, const Unicode& un
     : unicode_(unicode),
       british_(british),
       gold_(ReadDictionary(directory / (british ? "gb.gold.json" : "us.gold.json"))),
-      silver_(ReadDictionary(directory / (british ? "gb.silver.json" : "us.silver.json"))) {
-  const auto numbers = G2PUtils::LoadJson(directory / "numbers.json");
-  for (const auto& value : numbers.at("small")) small_.push_back(G2PUtils::FromUtf8(value.get<std::string>()));
-  for (const auto& value : numbers.at("scales")) scales_.push_back(G2PUtils::FromUtf8(value.get<std::string>()));
-  if (small_.size() != 1000 || scales_.size() != 102)
-    throw std::invalid_argument("English G2P: incompatible number tables");
-}
+      silver_(ReadDictionary(directory / (british ? "gb.silver.json" : "us.silver.json"))) {}
 
 Pronouncer::Dictionary Pronouncer::ReadDictionary(const std::filesystem::path& path) const {
   const auto data = G2PUtils::LoadJson(path);
@@ -383,14 +428,18 @@ std::optional<Text> Pronouncer::Word(Text word, View tag, std::optional<double> 
   return {};
 }
 
+// Groups of three digits from the left, each followed by its scale name. Groups join with ", ", except that a final
+// group below 100 joins with " and ".
 Text Pronouncer::Cardinal(View digits) const {
+  const auto& below_thousand = BelowThousandNames();
+  const auto& scales = ScaleNames();
   const auto number = Integer(digits);
-  if (number == U"0") return small_[0];
+  if (number == U"0") return below_thousand[0];
   const size_t groups = (number.size() + 2) / 3;
-  if (groups > scales_.size()) {
-    // Beyond num2words' scale names; read digit by digit instead of failing the request.
+  if (groups > scales.size()) {
+    // Past centillion, the largest scale name; read digit by digit instead of failing the request.
     Text result;
-    for (auto c : number) result += (result.empty() ? U"" : U" ") + small_.at(static_cast<size_t>(c - U'0'));
+    for (auto c : number) result += (result.empty() ? U"" : U" ") + below_thousand[static_cast<size_t>(c - U'0')];
     return result;
   }
   Text result;
@@ -400,31 +449,42 @@ Text Pronouncer::Cardinal(View digits) const {
     const auto value = Small(View(number).substr(begin, end - begin));
     if (!value) continue;
     if (!result.empty()) result += group == 1 && value < 100 ? U" and " : U", ";
-    result += small_.at(static_cast<size_t>(value));
-    if (group > 1) result += U" " + scales_.at(group - 1);
+    result += below_thousand[static_cast<size_t>(value)];
+    if (group > 1) result += U" " + scales[group - 1];
   }
   return result;
 }
+// The cardinal with its last word made ordinal: one, two, three, five, eight, nine, and twelve are irregular; a final
+// y becomes "ieth"; other words add "th".
 Text Pronouncer::Ordinal(View digits) const {
-  auto value = Cardinal(digits);
-  const auto boundary = value.find_last_of(U" -");
+  static constexpr std::array<std::pair<View, View>, 7> irregular{{{U"one", U"first"},
+                                                                   {U"two", U"second"},
+                                                                   {U"three", U"third"},
+                                                                   {U"five", U"fifth"},
+                                                                   {U"eight", U"eighth"},
+                                                                   {U"nine", U"ninth"},
+                                                                   {U"twelve", U"twelfth"}}};
+  const auto words = Cardinal(digits);
+  const auto boundary = words.find_last_of(U" -");
   const auto start = boundary == Text::npos ? 0 : boundary + 1;
-  auto last = value.substr(start);
-  static const std::unordered_map<Text, Text> irregular{
-      {U"one", U"first"},  {U"two", U"second"}, {U"three", U"third"},     {U"four", U"fourth"},
-      {U"five", U"fifth"}, {U"six", U"sixth"},  {U"seven", U"seventh"},   {U"eight", U"eighth"},
-      {U"nine", U"ninth"}, {U"ten", U"tenth"},  {U"eleven", U"eleventh"}, {U"twelve", U"twelfth"}};
-  const auto found = irregular.find(last);
-  if (found != irregular.end())
-    last = found->second;
-  else
-    last = (G2PUtils::EndsWith(last, U"y") ? last.substr(0, last.size() - 1) + U"ie" : last) + U"th";
-  return value.substr(0, start) + last;
+  const auto last = View(words).substr(start);
+  for (const auto& [cardinal, ordinal] : irregular) {
+    if (last == cardinal) return words.substr(0, start) + Text(ordinal);
+  }
+  if (G2PUtils::EndsWith(last, U"y")) return words.substr(0, words.size() - 1) + U"ieth";
+  return words + U"th";
 }
+// A four-digit year. It is read as a cardinal when its century is 0, or when the century ends in 0 and the last two
+// digits are below 10 (1000-1009, 2000-2009). Otherwise it is the century, then "hundred" (1900), "oh-" and a digit
+// (1905), or the last two digits (1984).
 Text Pronouncer::Year(View digits) const {
-  const int year = Small(digits), high = year / 100, low = year % 100;
-  if (!high || (high % 10 == 0 && low < 10) || high >= 100) return Cardinal(digits);
-  return small_.at(high) + U" " + (!low ? Text(U"hundred") : low < 10 ? U"oh-" + small_.at(low) : small_.at(low));
+  const auto& below_thousand = BelowThousandNames();
+  const int year = Small(digits), century = year / 100, rest = year % 100;
+  if (!century || (century % 10 == 0 && rest < 10)) return Cardinal(digits);
+  const auto words = below_thousand[static_cast<size_t>(century)] + U" ";
+  if (!rest) return words + U"hundred";
+  if (rest < 10) return words + U"oh-" + below_thousand[static_cast<size_t>(rest)];
+  return words + below_thousand[static_cast<size_t>(rest)];
 }
 
 // Reads a number aloud like Misaki's Lexicon.get_number. Each Read method handles one written form and appends the
