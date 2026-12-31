@@ -17,13 +17,15 @@
 
 namespace ort_extensions {
 
+class ClipTextNormalizer;
+
 class TokenizerImpl : public OrtxObjectImpl {
  public:
   TokenizerImpl();
   virtual ~TokenizerImpl();
 
  public:
-  OrtxStatus Load(const std::string& tok_path);
+  OrtxStatus Load(const std::string& tok_path, bool normalize_clip = false);
   OrtxStatus Load(const OrtxTokenizerBlob& blob);
 
   OrtxStatus UpdateOptions(const std::unordered_map<std::string, std::string>& options);
@@ -128,6 +130,7 @@ class TokenizerImpl : public OrtxObjectImpl {
 
   std::shared_ptr<ort_extensions::TokenJsonConfig> tok_config_;
   std::shared_ptr<minja::TemplateNode> chat_template_root_;
+  std::unique_ptr<ClipTextNormalizer> clip_text_normalizer_;
 };
 
 }  // namespace ort_extensions

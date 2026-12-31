@@ -7,6 +7,7 @@
 #include "ugm_kernels.hpp"
 
 #include "tokenizer_impl.h"
+#include "tokenizer_clip_normalizer.h"
 
 namespace ort_extensions {
 
@@ -85,6 +86,7 @@ OrtxStatus TokenizerImpl::LoadTokenizer(const OrtxTokenizerBlob* blob) {
 }
 
 OrtxStatus TokenizerImpl::Load(const OrtxTokenizerBlob& blob) {
+  clip_text_normalizer_.reset();
   tok_config_ = std::make_shared<ort_extensions::TokenJsonConfig>();
   auto status = tok_config_->LoadFromBlob(blob);
   if (!status.IsOk()) {
@@ -94,13 +96,24 @@ OrtxStatus TokenizerImpl::Load(const OrtxTokenizerBlob& blob) {
   return LoadTokenizer(&blob);
 }
 
-OrtxStatus TokenizerImpl::Load(const std::string& tok_path) {
+OrtxStatus TokenizerImpl::Load(const std::string& tok_path, bool normalize_clip) {
+  clip_text_normalizer_.reset();
   tok_config_ = std::make_shared<ort_extensions::TokenJsonConfig>();
   auto status = tok_config_->Load(tok_path);
   if (!status.IsOk()) {
     return status;
   }
 
+  if (normalize_clip) {
+    const auto& tokenizer_class = tok_config_->tokenizer_class_;
+    if (tokenizer_class != "CLIPTokenizer" && tokenizer_class != "CLIPTokenizerFast") {
+      return OrtxStatus(kOrtxErrorInvalidArgument, "clip_text_normalization requires a CLIP tokenizer.");
+    }
+
+    auto normalizer = std::make_unique<ClipTextNormalizer>();
+    ORTX_RETURN_IF_ERROR(normalizer->Load(ortx::path(tok_path)));
+    clip_text_normalizer_ = std::move(normalizer);
+  }
   return LoadTokenizer();
 }
 
@@ -141,8 +154,14 @@ OrtxStatus TokenizerImpl::BatchEncode(const std::vector<std::string_view>& input
                                       std::vector<std::vector<extTokenId_t>>& t_ids,
                                       bool add_special_tokens) const {
   for (const auto& s : input) {
+    std::string text;
+    if (clip_text_normalizer_) {
+      ORTX_RETURN_IF_ERROR(clip_text_normalizer_->Normalize(s, text));
+    } else {
+      text.assign(s);
+    }
     ortc::Tensor<int64_t> ts_output(&CppAllocator::Instance());
-    ortc::Tensor<std::string> ts_input = ortc::Tensor<std::string>(std::vector<std::string>{std::string(s)});
+    ortc::Tensor<std::string> ts_input(std::vector<std::string>{std::move(text)});
 
     OrtxStatus status = std::visit([&](auto& tokenizer) {
       return tokenizer->Compute(ts_input, ts_output, std::nullopt, std::nullopt, add_special_tokens);

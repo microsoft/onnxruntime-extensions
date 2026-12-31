@@ -39,10 +39,11 @@ extError_t ORTX_API_CALL OrtxCreateTokenizer(OrtxTokenizer** tokenizer, const ch
 }
 
 // Helper function to convert key/value arrays to unordered_map for tokenizer options
-static std::unordered_map<std::string, std::string> BuildOptionsMap(const char* keys[], const char* values[], size_t num_options) {
+static std::unordered_map<std::string, std::string> BuildOptionsMap(const char* keys[], const char* values[],
+                                                                    size_t num_options, bool creating = false) {
   // Define the set of valid option keys - may be added to in the future
   static const std::unordered_set<std::string> valid_keys = {"add_special_tokens", "skip_special_tokens",
-                                                             "chat_template_kwargs"};
+                                                             "chat_template_kwargs", "clip_text_normalization"};
 
   std::unordered_map<std::string, std::string> options;
 
@@ -73,7 +74,17 @@ static std::unordered_map<std::string, std::string> BuildOptionsMap(const char* 
       return {};
     }
 
-    if (key == "chat_template_kwargs") {
+    if (key == "clip_text_normalization") {
+      if (!creating) {
+        ReturnableStatus::last_error_message_ = "clip_text_normalization is a creation-only option.";
+        return {};
+      }
+      const std::string_view value = values[i];
+      if (value != "true" && value != "false" && value != "1" && value != "0") {
+        ReturnableStatus::last_error_message_ = "clip_text_normalization must be true, false, 1, or 0.";
+        return {};
+      }
+    } else if (key == "chat_template_kwargs") {
       auto parsed_kwargs = nlohmann::json::parse(values[i], nullptr, /*allow_exceptions=*/false);
       if (parsed_kwargs.is_discarded()) {
         ReturnableStatus::last_error_message_ = "Invalid chat_template_kwargs JSON.";
@@ -130,7 +141,7 @@ extError_t ORTX_API_CALL OrtxCreateTokenizerWithOptions(OrtxTokenizer** tokenize
   }
 
   // Convert keys/values for tokenizer options to unordered_map
-  auto options = BuildOptionsMap(keys, values, num_options);
+  auto options = BuildOptionsMap(keys, values, num_options, true);
   if (options.empty() && num_options > 0) {
     return kOrtxErrorInvalidArgument;  // invalid option key detected
   }
@@ -139,6 +150,8 @@ extError_t ORTX_API_CALL OrtxCreateTokenizerWithOptions(OrtxTokenizer** tokenize
   ReturnableStatus status;
 
   auto ptr = std::make_unique<ort_extensions::TokenizerImpl>();
+  const auto clip_option = options.extract("clip_text_normalization");
+  const bool normalize_clip = !clip_option.empty() && (clip_option.mapped() == "true" || clip_option.mapped() == "1");
 
   if (!options.empty()) {
     status = ptr->UpdateOptions(options);
@@ -147,7 +160,7 @@ extError_t ORTX_API_CALL OrtxCreateTokenizerWithOptions(OrtxTokenizer** tokenize
     }
   }
 
-  status = ptr->Load(tokenizer_path);
+  status = ptr->Load(tokenizer_path, normalize_clip);
 
   if (status.IsOk()) {
     *tokenizer = static_cast<OrtxTokenizer*>(ptr.release());
