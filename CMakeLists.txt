@@ -509,6 +509,10 @@ if(OCOS_ENABLE_G2P)
   list(APPEND TARGET_SRC ${g2p_TARGET_SRC})
 endif()
 
+if(OCOS_ENABLE_C_API AND _HAS_TOKENIZER)
+  include(utf8proc)
+endif()
+
 if(OCOS_ENABLE_GPT2_TOKENIZER OR OCOS_ENABLE_WORDPIECE_TOKENIZER OR OCOS_ENABLE_G2P)
   message(STATUS "Fetch json")
   include(json)
@@ -780,6 +784,9 @@ target_include_directories(ortcustomops PUBLIC "$<TARGET_PROPERTY:ocos_operators
 target_include_directories(ortcustomops PUBLIC "${PROJECT_SOURCE_DIR}/shared/api")
 
 target_link_libraries(ortcustomops PUBLIC ocos_operators)
+if(OCOS_ENABLE_C_API AND _HAS_TOKENIZER)
+  target_link_libraries(ortcustomops PRIVATE utf8proc)
+endif()
 
 if(OCOS_BUILD_SHARED_LIB)
   file(GLOB shared_TARGET_SRC "shared/*.cc" "shared/*.h")

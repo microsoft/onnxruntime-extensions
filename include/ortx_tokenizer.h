@@ -111,6 +111,14 @@ extError_t ORTX_API_CALL OrtxCreateTokenizer(OrtxTokenizer** tokenizer, const ch
  *   - Values: A serialized JSON object, such as `{"enable_thinking":false}`;
  *   - Default: `{}`. Set the value to `{}` to clear previously configured values.
  *
+ * - `clip_text_normalization`
+ *   - Purpose: Enables CLIP prompt cleanup (NFC, character width, typographic quotes, and whitespace)
+ *     before encoding. A sibling `html_entities.json` object mapping names (without `&` and `;`)
+ *     to strings also enables decoding semicolon-terminated HTML entities in plain text.
+ *   - Values: `"true"` / `"false"` or `"1"` / `"0"`; default: `"false"`.
+ *   - Only available for CLIP tokenizers loaded from a directory. This option is set at creation
+ *     and does not change `OrtxTokenizeLiteral` or detokenization.
+ *
  * Future tokenizer options may be added without changing this API signature.
  *
  * \see OrtxUpdateTokenizerOptions for updating options on an existing tokenizer.
