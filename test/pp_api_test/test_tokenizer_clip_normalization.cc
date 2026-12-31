@@ -73,6 +73,12 @@ TEST(ClipTextNormalization, IsOptInAndCreationOnly) {
   EXPECT_EQ(non_clip.Code(), kOrtxErrorInvalidArgument);
 }
 
+TEST(ClipTextNormalization, DecodesLongestNamedHtmlEntity) {
+  OrtxObjectPtr<OrtxTokenizer> tokenizer(OrtxCreateTokenizerWithOptions, kClipDirectory, kOption, kEnabled, 1);
+  ASSERT_EQ(tokenizer.Code(), kOrtxOK) << OrtxGetLastErrorMessage();
+  ExpectTokens(tokenizer.get(), {"area &CounterClockwiseContourIntegral;"}, {{49406, 2445, 17788, 367, 49407}});
+}
+
 TEST(ClipTextNormalization, MissingEntityTablePreservesLiteralEntities) {
   const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto directory = fs::temp_directory_path() / ("ortx-clip-test-" + std::to_string(suffix));

@@ -64,11 +64,12 @@ bool DecodeEntity(std::string_view entity, const HtmlEntities& entities, std::st
 }
 
 std::string DecodeHtml(std::string_view text, const HtmlEntities& entities) {
+  constexpr size_t kMaxEntityLength = 31;  // Longest HTML5 name, excluding the delimiters.
   std::string decoded;
   decoded.reserve(text.size());
   for (size_t i = 0; i < text.size(); ++i) {
     if (text[i] == '&') {
-      const auto candidate = text.substr(i + 1, 26);
+      const auto candidate = text.substr(i + 1, kMaxEntityLength + 1);
       const auto end = candidate.find(';');
       if (end != std::string_view::npos && DecodeEntity(candidate.substr(0, end), entities, decoded)) {
         i += end + 1;
