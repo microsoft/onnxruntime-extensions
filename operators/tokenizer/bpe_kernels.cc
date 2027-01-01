@@ -202,6 +202,19 @@ static std::vector<size_t> Utf8ByteOffsets(const ustring& input) {
   return offsets;
 }
 
+// A byte-level token can start or end inside a UTF-8 character. All pieces
+// of that character refer to its full source span, even when the spans overlap.
+static std::pair<size_t, size_t> ByteLevelOffsets(std::string_view chunk, size_t begin, size_t end) {
+  const auto is_continuation = [](unsigned char b) { return (b & 0xC0) == 0x80; };
+  while (begin > 0 && is_continuation(chunk[begin])) --begin;
+  while (end < chunk.size() && is_continuation(chunk[end])) ++end;
+
+  // Trim spaces in the reported span only. They still consume input bytes.
+  while (begin < end && chunk[begin] == ' ') ++begin;
+  while (end > begin && chunk[end - 1] == ' ') --end;
+  return {begin, end};
+}
+
 static ustring RemoveConsecutiveSpaces(const ustring& input) {
   ustring result;
   result.reserve(input.size());
@@ -236,7 +249,6 @@ void KernelBpeTokenizer::PrecomputeByteTokenIds() {
     const std::string& encoded = unicode_byte_encoder_[i];
     uint32_t id = bbpe_tokenizer_->GetTokenId(encoded);
     byte_token_ids_[i] = id;
-    byte_encoded_lens_[i] = static_cast<uint32_t>(encoded.size());
     if (id == bpe::kInvalidTokenId) {
       byte_token_ids_valid_ = false;
     }
@@ -487,12 +499,8 @@ std::vector<int64_t> KernelBpeTokenizer::Tokenize(ustring& input, int64_t max_le
     if (utf8_token.empty()) return;
     PROFILE_INCREMENT(pretokens_count, 1);
 
-    int64_t space_dif = 0;
-    if (compute_offset_mapping) {
-      if (utf8_token[0] == ' ') {
-        offset++;
-        space_dif = -1;
-      }
+    if (compute_offset_mapping && clean_up_spaces && utf8_token.front() == ' ') {
+      ++offset;
     }
 
     byte_list.clear();
@@ -528,14 +536,15 @@ std::vector<int64_t> KernelBpeTokenizer::Tokenize(ustring& input, int64_t max_le
         size_t raw_len = clean_up_spaces ? token_len : utf8_token.size();
         for (size_t i = 0; i < raw_len; i++) {
           unsigned char b = static_cast<unsigned char>(utf8_token[i]);
-          byte_list.emplace_back(byte_token_ids_[b], byte_encoded_lens_[b]);
+          byte_list.emplace_back(byte_token_ids_[b], 1u);
         }
       } else {
         token_len = token_bytes.length();
         for (size_t i = 0; i < token_len - end_diff; /* i++ */) {
           size_t j = ustring::UTF8Len(token_bytes[i]);
+          // Each encoded symbol represents one source byte, regardless of its UTF-8 width.
           byte_list.emplace_back(bbpe_tokenizer_->GetTokenId(token_bytes.substr(i, j)),
-                                 ort_extensions::narrow<uint32_t>(j));
+                                 clean_up_spaces ? ort_extensions::narrow<uint32_t>(j) : 1u);
           i += j;
         }
         if (end_diff > 0) {
@@ -552,6 +561,7 @@ std::vector<int64_t> KernelBpeTokenizer::Tokenize(ustring& input, int64_t max_le
       bbpe_tokenizer_->PerformBPE(byte_list);
     }
 
+    size_t consumed = 0;
     for (auto p : byte_list) {
       if (static_cast<int64_t>(res.size()) >= content_limit) break;
       res.push_back(p.first);
@@ -560,12 +570,13 @@ std::vector<int64_t> KernelBpeTokenizer::Tokenize(ustring& input, int64_t max_le
           offset_mapping.emplace_back(std::make_pair(offset, ort_extensions::narrow<size_t>(offset + p.second)));
           offset += p.second;
         } else {
-          auto adjusted = static_cast<size_t>(static_cast<int64_t>(p.second) + space_dif);
-          offset_mapping.emplace_back(std::make_pair(offset, ort_extensions::narrow<size_t>(offset + adjusted)));
-          offset += adjusted;
+          const auto [begin, end] = ByteLevelOffsets(utf8_token, consumed, consumed + p.second);
+          offset_mapping.emplace_back(offset + begin, offset + end);
+          consumed += p.second;
         }
       }
     }
+    offset += consumed;
   };
 
   // Use cached pre-tokenizer (compiled once at model load, or lazily on first call).

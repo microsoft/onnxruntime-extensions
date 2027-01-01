@@ -33,6 +33,7 @@ static void DumpTokenIds(const std::vector<std::vector<extTokenId_t>>& token_ids
 class TestJsonFastTokenizer : public JsonFastTokenizer {
  public:
   void SetPaddingLength(int64_t padding_length) { padding_length_ = padding_length; }
+  void DisablePrecomputedByteIds() { byte_token_ids_valid_ = false; }
 };
 
 TEST(OrtxTokenizerTest, RegexTest) {
@@ -1091,6 +1092,46 @@ TEST(OrtxTokenizerProfileTest, DISABLED_MemoryUsage) {
   fprintf(stderr, "Note: CPU-only heap memory (vocab + merges + lookup tables).\n");
   fprintf(stderr, "Allocated once at model load, freed when tokenizer is destroyed.\n");
   fprintf(stderr, "================================================================\n\n");
+}
+
+TEST(OrtxTokenizerTest, BpeOffsetsFollowSourceBytesAcrossMerges) {
+  ort_extensions::TokenJsonConfig config;
+  auto status = config.Load("data/tokenizer/roberta-base");
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+  TestJsonFastTokenizer tokenizer;
+  status = tokenizer.Load(config);
+  ASSERT_TRUE(status.IsOk()) << status.ToString();
+
+  struct Case {
+    const char* text;
+    std::vector<int64_t> ids;
+    std::vector<int64_t> offsets;
+  };
+  // The final ASCII token anchors the next pre-token after the split pieces.
+  const Case cases[] = {
+      {"\xD9\xA1!", {26068, 5543, 328}, {0, 2, 0, 2, 2, 3}},
+      {" \xD9\xA1!", {36963, 5543, 328}, {1, 3, 1, 3, 3, 4}},
+      {"\xF0\x9F\x99\x82\x61", {6569, 48985, 102}, {0, 4, 0, 4, 4, 5}},
+      {" qyj!", {2231, 219, 267, 328}, {1, 2, 2, 3, 3, 4, 4, 5}},
+      {"   a!", {1437, 1437, 10, 328}, {1, 1, 2, 2, 3, 4, 4, 5}},
+  };
+  auto* allocator = &ort_extensions::CppAllocator::Instance();
+  for (bool fallback : {false, true}) {
+    SCOPED_TRACE(fallback ? "vocabulary lookup" : "precomputed byte IDs");
+    if (fallback) tokenizer.DisablePrecomputedByteIds();
+    for (const auto& tc : cases) {
+      SCOPED_TRACE(tc.text);
+      ortc::Tensor<std::string> input({tc.text});
+      ortc::Tensor<int64_t> ids(allocator);
+      ortc::Tensor<int64_t> offsets(allocator);
+      status = tokenizer.Compute(input, ids, std::nullopt, &offsets, false);
+      ASSERT_TRUE(status.IsOk()) << status.ToString();
+      ASSERT_EQ(ids.NumberOfElement(), tc.ids.size());
+      ASSERT_EQ(offsets.NumberOfElement(), tc.offsets.size());
+      EXPECT_EQ(std::vector<int64_t>(ids.Data(), ids.Data() + tc.ids.size()), tc.ids);
+      EXPECT_EQ(std::vector<int64_t>(offsets.Data(), offsets.Data() + tc.offsets.size()), tc.offsets);
+    }
+  }
 }
 
 TEST(OrtxTokenizerTest, BpeOffsetMappingMatchesTokenIds) {
