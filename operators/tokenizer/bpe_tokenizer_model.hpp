@@ -95,6 +95,9 @@ class BpeModel {
 
     ORTX_JSON_RETURN_IF_NULL(node_pre_tokenizer, "pretokenizers", iter_node_list);
 
+    // Keep the model's default regex unless a regex Split actually loads.
+    bool leading_digits = false;
+    bool byte_level_seen = false;
     for (const auto& node : *iter_node_list) {
       ORTX_JSON_RETURN_IF_NULL(&node, "type", iter_type);
       auto pre_type = iter_type->get<std::string>();
@@ -107,7 +110,20 @@ class BpeModel {
         if (!status.IsOk()) {
           return status;
         }
+        if (leading_digits) {
+          sequence_steps_.push_back({R"(\p{N})"});
+          leading_digits = false;
+        }
         sequence_steps_.push_back({std::move(regex)});
+      } else if (pre_type == "ByteLevel") {
+        // Sequence splitters operate on the original text, before byte mapping.
+        byte_level_seen = true;
+      } else if (pre_type == "Digits" && !byte_level_seen && node.value("individual_digits", false)) {
+        if (sequence_steps_.empty()) {
+          leading_digits = true;
+        } else {
+          sequence_steps_.push_back({R"(\p{N})"});
+        }
       } else {
         if (pre_tokenizer_types_.count(pre_type) == 0) {
           return {kOrtxErrorNotImplemented, "Unsupported pretokenizer type!"};

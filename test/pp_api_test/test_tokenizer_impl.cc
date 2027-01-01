@@ -134,6 +134,20 @@ TEST(OrtxTokenizerTest, Qwen35RegexTest) {
   EXPECT_EQ(res, expected);
 }
 
+TEST(OrtxTokenizerTest, DeepSeekCoderSplitPatterns) {
+  auto check = [](const char* pattern, const std::u32string& text, const std::vector<std::u32string>& expected) {
+    ort_extensions::bpe::PreTokenizerWithRegEx splitter;
+    auto status = splitter.Compile(pattern);
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
+    EXPECT_EQ(splitter.SplitIsolated(text), expected) << pattern;
+  };
+
+  check(R"(\s?\p{L}+)", U"+\t\u00e9\u03bb!  \u4e2d 2", {U"+", U"\t\u00e9\u03bb", U"! ", U" \u4e2d", U" 2"});
+  check(R"(\s?\p{P}+)", U"a\x85?! +\u3000\uff0c", {U"a", U"\x85?!", U" +", U"\u3000\uff0c"});
+  check(R"([一-龥ࠀ-一가-퟿]+)", U"a\u07ff\u0800\u4e00\u9fa5\u9fa6\uac00\ud7ff\ue000",
+        {U"a\u07ff", U"\u0800\u4e00\u9fa5", U"\u9fa6", U"\uac00\ud7ff", U"\ue000"});
+}
+
 TEST(OrtxTokenizerTest, FallbackRegexAfterMultiByteChar) {
   // This pattern has no hardcoded matcher, so it runs through std::regex on a
   // UTF-8 copy of the text. Multi-byte characters before each match must not
